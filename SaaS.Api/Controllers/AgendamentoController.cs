@@ -374,6 +374,61 @@ namespace SaaS.Api.Controllers
             }
         }
 
+        [HttpGet("recorrencia-clientes")]
+        [Authorize(Roles = "EMPRESA,AUTONOMO")]
+        public async Task<IActionResult> RecorrenciaClientes([FromQuery] int meses = 6, [FromQuery] int? profissionalId = null)
+        {
+            if (!User.TryGetUsuarioId(out var usuarioId)) return Unauthorized();
+            if (meses is not (3 or 6 or 12 or 24) || profissionalId is <= 0)
+                return BadRequest(new { erro = "Periodo ou profissional invalido." });
+            if (_planos == null) return StatusCode(503);
+            var acesso = await _planos.ConsultarAsync(usuarioId);
+            if (!acesso.AcessoAtivo || acesso.Plano is not ("GRATIS" or "AVANCADO")) return Forbid();
+            if (User.IsInRole("AUTONOMO") && profissionalId.HasValue && profissionalId.Value != usuarioId)
+                return Forbid();
+
+            // Datas legadas sao gravadas em UTC. Janela movel ate o instante atual.
+            var fim = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+            var inicio = fim.AddMonths(-meses);
+            const string sql = @"
+                WITH clientes AS (
+                    SELECT A.CLIENTE_FK,
+                        COUNT(*) FILTER (WHERE A.DATA_AGENDAMENTO < @Inicio) AS anteriores,
+                        COUNT(*) FILTER (WHERE A.DATA_AGENDAMENTO >= @Inicio) AS atuais
+                    FROM AGENDAMENTOS A
+                    JOIN SERVICOS S ON S.ID_SERVICO = A.SERVICO_FK
+                    WHERE (S.USUARIO_FK = @UsuarioId OR A.PRESTADOR_FK = @UsuarioId)
+                      AND A.STATUS_AGENDAMENTO = 'CONCLUIDO'
+                      AND A.CLIENTE_FK IS NOT NULL
+                      AND A.DATA_AGENDAMENTO < @Fim
+                      AND (@ProfissionalId IS NULL OR A.PRESTADOR_FK = @ProfissionalId OR EXISTS (
+                          SELECT 1 FROM AGENDAMENTO_SERVICOS APS
+                          WHERE APS.AGENDAMENTO_FK = A.ID_AGENDAMENTO AND APS.PROFISSIONAL_FK = @ProfissionalId
+                      ))
+                    GROUP BY A.CLIENTE_FK
+                )
+                SELECT COUNT(*) FILTER (WHERE atuais >= 2 OR (atuais >= 1 AND anteriores >= 1)),
+                       COUNT(*) FILTER (WHERE atuais = 1 AND anteriores = 0),
+                       COUNT(*) FILTER (WHERE atuais = 0 AND anteriores >= 1)
+                FROM clientes";
+            await using var connection = new NpgsqlConnection(_configuration.GetConnectionString("DefaultConnection"));
+            await connection.OpenAsync();
+            await using var command = new NpgsqlCommand(sql, connection);
+            command.Parameters.AddWithValue("UsuarioId", usuarioId);
+            command.Parameters.AddWithValue("Inicio", inicio);
+            command.Parameters.AddWithValue("Fim", fim);
+            command.Parameters.Add("ProfissionalId", NpgsqlTypes.NpgsqlDbType.Integer).Value = (object?)profissionalId ?? DBNull.Value;
+            await using var reader = await command.ExecuteReaderAsync();
+            await reader.ReadAsync();
+            var recurring = reader.GetInt64(0);
+            var fresh = reader.GetInt64(1);
+            var inactive = reader.GetInt64(2);
+            var total = recurring + fresh + inactive;
+            decimal Percent(long count) => total == 0 ? 0 : Math.Round(100m * count / total, 2);
+            return Ok(new { recurring, fresh, inactive, total,
+                recurringPercent = Percent(recurring), freshPercent = Percent(fresh), inactivePercent = Percent(inactive) });
+        }
+
         [HttpGet("historico/{usuarioId}")]
         [Authorize]
         public async Task<IActionResult> GetHistoricoAgendamentos(int usuarioId)
