@@ -391,7 +391,7 @@ namespace SaaS.Api.Controllers
             var fim = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
             var inicio = fim.AddMonths(-meses);
             const string sql = @"
-                WITH clientes AS (
+                WITH recorrencia_agrupada AS (
                     SELECT A.CLIENTE_FK,
                         COUNT(*) FILTER (WHERE A.DATA_AGENDAMENTO < @Inicio) AS anteriores,
                         COUNT(*) FILTER (WHERE A.DATA_AGENDAMENTO >= @Inicio) AS atuais,
@@ -413,7 +413,7 @@ namespace SaaS.Api.Controllers
                        CASE WHEN c.atuais >= 2 OR (c.atuais >= 1 AND c.anteriores >= 1) THEN 'recurring'
                             WHEN c.atuais = 1 AND c.anteriores = 0 THEN 'fresh'
                             ELSE 'inactive' END
-                FROM clientes c
+                FROM recorrencia_agrupada c
                 LEFT JOIN CLIENTES cl ON cl.ID_CLIENTE = c.CLIENTE_FK
                 LEFT JOIN USUARIOS u ON u.ID_USUARIO = cl.USUARIO_FK
                 ORDER BY c.ultimo DESC, c.CLIENTE_FK";
