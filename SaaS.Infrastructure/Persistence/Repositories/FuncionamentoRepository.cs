@@ -26,6 +26,7 @@ namespace SaaS.Infrastructure.Persistence.Repositories
 
             var funcionamento = await ObterConfigBase(connection, usuarioId);
             funcionamento.Intervalos = await ObterIntervalos(connection, usuarioId);
+            funcionamento.TiposPausas = await ObterTiposPausas(connection, usuarioId);
             AplicarResumoLegado(funcionamento);
 
             return funcionamento;
@@ -50,6 +51,11 @@ namespace SaaS.Infrastructure.Persistence.Repositories
                 await SalvarConfigBase(connection, transaction, funcionamento.UsuarioFk, limiteDiario, limiteSemanal);
                 await SubstituirIntervalos(connection, transaction, funcionamento.UsuarioFk, intervalos);
 
+                if (funcionamento.TiposPausas != null)
+                    await SalvarTiposPausas(connection, transaction, funcionamento.UsuarioFk, funcionamento.TiposPausas, intervalos);
+                else
+                    funcionamento.TiposPausas = await ObterTiposPausas(connection, funcionamento.UsuarioFk, transaction);
+
                 await transaction.CommitAsync();
 
                 funcionamento.LimiteDiario = limiteDiario;
@@ -63,6 +69,46 @@ namespace SaaS.Infrastructure.Persistence.Repositories
             {
                 await transaction.RollbackAsync();
                 throw;
+            }
+        }
+
+        private static async Task<List<FuncionamentoPausaTipoModel>> ObterTiposPausas(NpgsqlConnection connection, int usuarioId, NpgsqlTransaction? transaction = null)
+        {
+            var result = new List<FuncionamentoPausaTipoModel>();
+            await using var command = new NpgsqlCommand("SELECT DIA_FUNCIONAMENTO,HORA_INICIO,HORA_FIM,TIPO FROM FUNCIONAMENTO_PAUSA_TIPOS WHERE USUARIO_FK=@Usuario", connection, transaction);
+            command.Parameters.AddWithValue("Usuario", usuarioId);
+            await using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+                result.Add(new FuncionamentoPausaTipoModel {
+                    DiaFuncionamento = DiaFuncionamentoExtensions.FromDatabaseValue(reader.GetString(0)),
+                    HoraInicio = FormatarHorario(reader.GetTimeSpan(1)),
+                    HoraFim = FormatarHorario(reader.GetTimeSpan(2)),
+                    Tipo = reader.GetString(3)
+                });
+            return result;
+        }
+
+        private static async Task SalvarTiposPausas(NpgsqlConnection connection, NpgsqlTransaction transaction, int usuarioId, List<FuncionamentoPausaTipoModel> tipos, List<FuncionamentoIntervaloModel> intervalos)
+        {
+            var allowed = new HashSet<string> { "CAFE","ALMOCO","LANCHE","JANTAR","DESCANSO","COMPROMISSO","LIMPEZA","MANUTENCAO","OUTRO" };
+            await using var delete = new NpgsqlCommand("DELETE FROM FUNCIONAMENTO_PAUSA_TIPOS WHERE USUARIO_FK=@Usuario", connection, transaction);
+            delete.Parameters.AddWithValue("Usuario", usuarioId);
+            await delete.ExecuteNonQueryAsync();
+            foreach (var pausa in tipos)
+            {
+                if (pausa == null || !allowed.Contains(pausa.Tipo)) throw new ArgumentException("Tipo de intervalo invalido.");
+                var inicio = ParseHorario(pausa.HoraInicio, "HoraInicio");
+                var fim = ParseHorario(pausa.HoraFim, "HoraFim");
+                var blocos = intervalos.Where(x => x.DiaFuncionamento == pausa.DiaFuncionamento).OrderBy(ObterHoraInicio).ToList();
+                if (inicio >= fim || !blocos.Zip(blocos.Skip(1), (a,b) => ObterHoraFim(a) == inicio && ObterHoraInicio(b) == fim).Any(x => x))
+                    continue;
+                await using var insert = new NpgsqlCommand("INSERT INTO FUNCIONAMENTO_PAUSA_TIPOS (USUARIO_FK,DIA_FUNCIONAMENTO,HORA_INICIO,HORA_FIM,TIPO) VALUES (@Usuario,@Dia,@Inicio,@Fim,@Tipo) ON CONFLICT (USUARIO_FK,DIA_FUNCIONAMENTO,HORA_INICIO,HORA_FIM) DO UPDATE SET TIPO=EXCLUDED.TIPO", connection, transaction);
+                insert.Parameters.AddWithValue("Usuario", usuarioId);
+                insert.Parameters.AddWithValue("Dia", pausa.DiaFuncionamento.ToDatabaseValue());
+                insert.Parameters.Add("Inicio", NpgsqlDbType.Time).Value = inicio;
+                insert.Parameters.Add("Fim", NpgsqlDbType.Time).Value = fim;
+                insert.Parameters.AddWithValue("Tipo", pausa.Tipo);
+                await insert.ExecuteNonQueryAsync();
             }
         }
 
