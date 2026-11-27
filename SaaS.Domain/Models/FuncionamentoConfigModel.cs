@@ -5,6 +5,7 @@ namespace SaaS.Domain.Models
     public class FuncionamentoConfigModel
     {
         public List<FuncionamentoPausaTipoModel>? TiposPausas { get; set; }
+        public string? ModoFuncionamento { get; set; }
         public int UsuarioFk { get; set; }
         public List<FuncionamentoIntervaloModel> Intervalos { get; set; } = new();
         public List<DiaFuncionamento> DiasFuncionamento { get; set; } = new();
