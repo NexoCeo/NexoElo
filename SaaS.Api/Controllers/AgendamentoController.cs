@@ -394,7 +394,8 @@ namespace SaaS.Api.Controllers
                 WITH clientes AS (
                     SELECT A.CLIENTE_FK,
                         COUNT(*) FILTER (WHERE A.DATA_AGENDAMENTO < @Inicio) AS anteriores,
-                        COUNT(*) FILTER (WHERE A.DATA_AGENDAMENTO >= @Inicio) AS atuais
+                        COUNT(*) FILTER (WHERE A.DATA_AGENDAMENTO >= @Inicio) AS atuais,
+                        MAX(A.DATA_AGENDAMENTO) AS ultimo
                     FROM AGENDAMENTOS A
                     JOIN SERVICOS S ON S.ID_SERVICO = A.SERVICO_FK
                     WHERE (S.USUARIO_FK = @UsuarioId OR A.PRESTADOR_FK = @UsuarioId)
@@ -407,10 +408,15 @@ namespace SaaS.Api.Controllers
                       ))
                     GROUP BY A.CLIENTE_FK
                 )
-                SELECT COUNT(*) FILTER (WHERE atuais >= 2 OR (atuais >= 1 AND anteriores >= 1)),
-                       COUNT(*) FILTER (WHERE atuais = 1 AND anteriores = 0),
-                       COUNT(*) FILTER (WHERE atuais = 0 AND anteriores >= 1)
-                FROM clientes";
+                SELECT c.CLIENTE_FK, COALESCE(u.NOME_USUARIO, 'Cliente #' || c.CLIENTE_FK),
+                       c.atuais, c.anteriores, c.ultimo,
+                       CASE WHEN c.atuais >= 2 OR (c.atuais >= 1 AND c.anteriores >= 1) THEN 'recurring'
+                            WHEN c.atuais = 1 AND c.anteriores = 0 THEN 'fresh'
+                            ELSE 'inactive' END
+                FROM clientes c
+                LEFT JOIN CLIENTES cl ON cl.ID_CLIENTE = c.CLIENTE_FK
+                LEFT JOIN USUARIOS u ON u.ID_USUARIO = cl.USUARIO_FK
+                ORDER BY c.ultimo DESC, c.CLIENTE_FK";
             await using var connection = new NpgsqlConnection(_configuration.GetConnectionString("DefaultConnection"));
             await connection.OpenAsync();
             await using var command = new NpgsqlCommand(sql, connection);
@@ -419,14 +425,25 @@ namespace SaaS.Api.Controllers
             command.Parameters.AddWithValue("Fim", fim);
             command.Parameters.Add("ProfissionalId", NpgsqlTypes.NpgsqlDbType.Integer).Value = (object?)profissionalId ?? DBNull.Value;
             await using var reader = await command.ExecuteReaderAsync();
-            await reader.ReadAsync();
-            var recurring = reader.GetInt64(0);
-            var fresh = reader.GetInt64(1);
-            var inactive = reader.GetInt64(2);
+            var groups = new Dictionary<string, List<object>> {
+                ["recurring"] = new(), ["fresh"] = new(), ["inactive"] = new()
+            };
+            while (await reader.ReadAsync())
+            {
+                groups[reader.GetString(5)].Add(new {
+                    clienteId = reader.GetInt32(0), nome = reader.GetString(1),
+                    atendimentosPeriodo = reader.GetInt64(2),
+                    atendimentosAnteriores = reader.GetInt64(3),
+                    ultimoAtendimento = DateTime.SpecifyKind(reader.GetDateTime(4), DateTimeKind.Utc)
+                });
+            }
+            var recurring = groups["recurring"].Count;
+            var fresh = groups["fresh"].Count;
+            var inactive = groups["inactive"].Count;
             var total = recurring + fresh + inactive;
             decimal Percent(long count) => total == 0 ? 0 : Math.Round(100m * count / total, 2);
             return Ok(new { recurring, fresh, inactive, total,
-                recurringPercent = Percent(recurring), freshPercent = Percent(fresh), inactivePercent = Percent(inactive) });
+                recurringPercent = Percent(recurring), freshPercent = Percent(fresh), inactivePercent = Percent(inactive), clients = groups });
         }
 
         [HttpGet("historico/{usuarioId}")]
