@@ -37,6 +37,9 @@ namespace SaaS.Infrastructure.Persistence.Repositories
             if (funcionamento.UsuarioFk <= 0)
                 throw new ArgumentException("Informe um usuario valido para configurar o funcionamento.");
 
+            if (funcionamento.ModoFuncionamento != null && funcionamento.ModoFuncionamento != "padrao" && funcionamento.ModoFuncionamento != "personalizado")
+                throw new ArgumentException("Modo de funcionamento invalido.");
+
             var limiteDiario = NormalizarLimite(funcionamento.LimiteDiario);
             var limiteSemanal = NormalizarLimite(funcionamento.LimiteSemanal);
             var intervalos = NormalizarIntervalos(funcionamento);
@@ -48,7 +51,7 @@ namespace SaaS.Infrastructure.Persistence.Repositories
             try
             {
                 await ValidarUsuarioPodeConfigurar(connection, funcionamento.UsuarioFk, transaction);
-                await SalvarConfigBase(connection, transaction, funcionamento.UsuarioFk, limiteDiario, limiteSemanal);
+                await SalvarConfigBase(connection, transaction, funcionamento.UsuarioFk, limiteDiario, limiteSemanal, funcionamento.ModoFuncionamento);
                 await SubstituirIntervalos(connection, transaction, funcionamento.UsuarioFk, intervalos);
 
                 if (funcionamento.TiposPausas != null)
@@ -118,7 +121,7 @@ namespace SaaS.Infrastructure.Persistence.Repositories
                 SELECT
                     USUARIO_FK,
                     LIMITE_DIARIO,
-                    LIMITE_SEMANAL
+                    LIMITE_SEMANAL, MODO_FUNCIONAMENTO
                 FROM PRESTADOR_CONFIG
                 WHERE USUARIO_FK = @UsuarioFk
                 ORDER BY ID_PRESTADOR_CONFIG DESC
@@ -134,7 +137,8 @@ namespace SaaS.Infrastructure.Persistence.Repositories
             {
                 UsuarioFk = reader.GetInt32(reader.GetOrdinal("USUARIO_FK")),
                 LimiteDiario = reader.GetInt32(reader.GetOrdinal("LIMITE_DIARIO")),
-                LimiteSemanal = reader.GetInt32(reader.GetOrdinal("LIMITE_SEMANAL"))
+                LimiteSemanal = reader.GetInt32(reader.GetOrdinal("LIMITE_SEMANAL")),
+                ModoFuncionamento = reader.IsDBNull(reader.GetOrdinal("MODO_FUNCIONAMENTO")) ? null : reader.GetString(reader.GetOrdinal("MODO_FUNCIONAMENTO"))
             };
         }
 
@@ -177,30 +181,33 @@ namespace SaaS.Infrastructure.Persistence.Repositories
             NpgsqlTransaction transaction,
             int usuarioId,
             int limiteDiario,
-            int limiteSemanal)
+            int limiteSemanal, string? modoFuncionamento)
         {
             await using var updateCommand = new NpgsqlCommand(@"
                 UPDATE PRESTADOR_CONFIG
                 SET LIMITE_DIARIO = @LimiteDiario,
-                    LIMITE_SEMANAL = @LimiteSemanal
+                    LIMITE_SEMANAL = @LimiteSemanal,
+                    MODO_FUNCIONAMENTO = COALESCE(@Modo, MODO_FUNCIONAMENTO)
                 WHERE USUARIO_FK = @UsuarioFk", connection, transaction);
 
             updateCommand.Parameters.AddWithValue("@UsuarioFk", usuarioId);
             updateCommand.Parameters.AddWithValue("@LimiteDiario", limiteDiario);
             updateCommand.Parameters.AddWithValue("@LimiteSemanal", limiteSemanal);
 
+            updateCommand.Parameters.Add("Modo", NpgsqlDbType.Text).Value = (object?)modoFuncionamento ?? DBNull.Value;
             var linhasAtualizadas = await updateCommand.ExecuteNonQueryAsync();
             if (linhasAtualizadas > 0)
                 return;
 
             await using var insertCommand = new NpgsqlCommand(@"
-                INSERT INTO PRESTADOR_CONFIG (USUARIO_FK, LIMITE_DIARIO, LIMITE_SEMANAL)
-                VALUES (@UsuarioFk, @LimiteDiario, @LimiteSemanal)", connection, transaction);
+                INSERT INTO PRESTADOR_CONFIG (USUARIO_FK, LIMITE_DIARIO, LIMITE_SEMANAL, MODO_FUNCIONAMENTO)
+                VALUES (@UsuarioFk, @LimiteDiario, @LimiteSemanal, @Modo)", connection, transaction);
 
             insertCommand.Parameters.AddWithValue("@UsuarioFk", usuarioId);
             insertCommand.Parameters.AddWithValue("@LimiteDiario", limiteDiario);
             insertCommand.Parameters.AddWithValue("@LimiteSemanal", limiteSemanal);
 
+            insertCommand.Parameters.Add("Modo", NpgsqlDbType.Text).Value = (object?)modoFuncionamento ?? DBNull.Value;
             await insertCommand.ExecuteNonQueryAsync();
         }
 
