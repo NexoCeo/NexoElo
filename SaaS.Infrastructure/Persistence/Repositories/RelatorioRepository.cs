@@ -17,7 +17,7 @@ public sealed class RelatorioRepository : IRelatorioRepository
             ?? throw new InvalidOperationException("A conexao com o banco nao foi configurada.");
     }
 
-    public async Task<RelatorioMensalModel> ObterRelatorioMensalAsync(
+    public Task<RelatorioMensalModel> ObterRelatorioMensalAsync(
         int usuarioId,
         int ano,
         int mes)
@@ -28,8 +28,15 @@ public sealed class RelatorioRepository : IRelatorioRepository
         if (ano is < 2000 or > 2100 || mes is < 1 or > 12)
             throw new ArgumentException("Periodo invalido.");
 
-        var inicio = DateTime.SpecifyKind(new DateTime(ano, mes, 1), DateTimeKind.Unspecified);
-        var fim = DateTime.SpecifyKind(inicio.AddMonths(1), DateTimeKind.Unspecified);
+        var inicio = new DateTime(ano, mes, 1);
+        return ObterRelatorioPeriodoAsync(usuarioId,inicio,inicio.AddMonths(1).AddDays(-1));
+    }
+
+    public async Task<RelatorioMensalModel> ObterRelatorioPeriodoAsync(int usuarioId, DateTime inicio, DateTime fim)
+    {
+        if(usuarioId<=0 || fim.Date<inicio.Date || (fim.Date-inicio.Date).TotalDays>731 || inicio.Year<2000 || fim.Year>2100) throw new ArgumentException("Periodo invalido.");
+        inicio=DateTime.SpecifyKind(inicio.Date,DateTimeKind.Unspecified);
+        fim=DateTime.SpecifyKind(fim.Date.AddDays(1),DateTimeKind.Unspecified);
 
         const string sql = @"
             SELECT NOME_USUARIO, TIPO_USUARIO
@@ -116,7 +123,7 @@ public sealed class RelatorioRepository : IRelatorioRepository
         command.Parameters.AddWithValue("@UsuarioId", usuarioId);
         command.Parameters.Add("@Inicio", NpgsqlDbType.Timestamp).Value = inicio;
         command.Parameters.Add("@Fim", NpgsqlDbType.Timestamp).Value = fim;
-        command.Parameters.Add("@Anterior", NpgsqlDbType.Timestamp).Value = inicio.AddMonths(-1);
+        command.Parameters.Add("@Anterior", NpgsqlDbType.Timestamp).Value = inicio.AddDays(-(fim-inicio).TotalDays);
 
         await using var reader = await command.ExecuteReaderAsync();
         if (!await reader.ReadAsync())
