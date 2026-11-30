@@ -214,4 +214,20 @@ public sealed class RelatorioRepository : IRelatorioRepository
             });
         return relatorio;
     }
+    public async Task<List<string>> ObterDiasComMovimentoAsync(int usuarioId)
+    {
+        const string sql = @"SELECT DISTINCT A.DATA_AGENDAMENTO::date AS DIA
+            FROM AGENDAMENTOS A JOIN SERVICOS S ON S.ID_SERVICO=A.SERVICO_FK
+            WHERE S.USUARIO_FK=@UsuarioId AND A.DATA_AGENDAMENTO IS NOT NULL
+            ORDER BY DIA DESC";
+        await using var connection = new NpgsqlConnection(_connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(sql,connection);
+        command.Parameters.AddWithValue("UsuarioId",usuarioId);
+        await using var reader = await command.ExecuteReaderAsync();
+        var dias = new List<string>();
+        while(await reader.ReadAsync())
+            dias.Add(reader.GetFieldValue<DateOnly>(0).ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture));
+        return dias;
+    }
 }
