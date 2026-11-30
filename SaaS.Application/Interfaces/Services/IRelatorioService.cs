@@ -10,4 +10,5 @@ public interface IRelatorioService
         TipoRelatorio tipo,
         int ano,
         int mes);
+    Task<RelatorioArquivoModel> GerarRelatorioPeriodoAsync(int usuarioId, TipoRelatorio tipo, DateTime inicio, DateTime fim);
 }
