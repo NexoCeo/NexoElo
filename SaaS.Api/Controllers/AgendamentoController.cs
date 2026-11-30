@@ -376,10 +376,12 @@ namespace SaaS.Api.Controllers
 
         [HttpGet("recorrencia-clientes")]
         [Authorize(Roles = "EMPRESA,AUTONOMO")]
-        public async Task<IActionResult> RecorrenciaClientes([FromQuery] int meses = 6, [FromQuery] int? profissionalId = null)
+        public async Task<IActionResult> RecorrenciaClientes([FromQuery] int meses = 6, [FromQuery] int? profissionalId = null, [FromQuery] DateTimeOffset? inicioPeriodo = null, [FromQuery] DateTimeOffset? fimPeriodo = null)
         {
             if (!User.TryGetUsuarioId(out var usuarioId)) return Unauthorized();
-            if (meses is not (3 or 6 or 12 or 24) || profissionalId is <= 0)
+            if (profissionalId is <= 0 || inicioPeriodo.HasValue != fimPeriodo.HasValue ||
+                (!inicioPeriodo.HasValue && meses is not (3 or 6 or 12 or 24)) ||
+                (inicioPeriodo.HasValue && fimPeriodo.HasValue && (fimPeriodo.Value <= inicioPeriodo.Value || (fimPeriodo.Value - inicioPeriodo.Value).TotalDays > 733)))
                 return BadRequest(new { erro = "Periodo ou profissional invalido." });
             if (_planos == null) return StatusCode(503);
             var acesso = await _planos.ConsultarAsync(usuarioId);
@@ -388,8 +390,8 @@ namespace SaaS.Api.Controllers
                 return Forbid();
 
             // Datas legadas sao gravadas em UTC. Janela movel ate o instante atual.
-            var fim = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
-            var inicio = fim.AddMonths(-meses);
+            var fim = DateTime.SpecifyKind(fimPeriodo?.UtcDateTime ?? DateTime.UtcNow, DateTimeKind.Unspecified);
+            var inicio = inicioPeriodo.HasValue ? DateTime.SpecifyKind(inicioPeriodo.Value.UtcDateTime, DateTimeKind.Unspecified) : fim.AddMonths(-meses);
             const string sql = @"
                 WITH recorrencia_agrupada AS (
                     SELECT A.CLIENTE_FK,
