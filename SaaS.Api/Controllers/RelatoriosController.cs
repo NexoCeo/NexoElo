@@ -22,6 +22,19 @@ public sealed class RelatoriosController : ControllerBase
         _planos = planos;
     }
 
+    [HttpGet("periodos-disponiveis")]
+    public async Task<IActionResult> ObterPeriodosDisponiveis()
+    {
+        if (!User.TryGetUsuarioId(out var usuarioId)) return Unauthorized();
+        if (_planos != null)
+        {
+            var acesso = await _planos.ConsultarAsync(usuarioId);
+            if (!acesso.AcessoAtivo || !acesso.RelatoriosLiberados) return Forbid();
+        }
+        Response.Headers.CacheControl = "no-store";
+        return Ok(await _relatorioService.ObterDiasComMovimentoAsync(usuarioId));
+    }
+
     [HttpGet("{tipo}")]
     public async Task<IActionResult> GerarRelatorio(
         string tipo,
