@@ -9,4 +9,5 @@ public interface IRelatorioRepository
         int ano,
         int mes);
     Task<RelatorioMensalModel> ObterRelatorioPeriodoAsync(int usuarioId, DateTime inicio, DateTime fim);
+    Task<List<string>> ObterDiasComMovimentoAsync(int usuarioId);
 }
