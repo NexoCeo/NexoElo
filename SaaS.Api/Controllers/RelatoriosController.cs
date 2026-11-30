@@ -27,7 +27,9 @@ public sealed class RelatoriosController : ControllerBase
         string tipo,
         [FromQuery] int ano,
         [FromQuery] int mes,
-        [FromQuery] string idioma = "pt")
+        [FromQuery] string idioma = "pt",
+        [FromQuery] DateTime? inicio = null,
+        [FromQuery] DateTime? fim = null)
     {
         if (!User.TryGetUsuarioId(out var usuarioId))
             return Unauthorized();
@@ -43,11 +45,13 @@ public sealed class RelatoriosController : ControllerBase
         {
             return BadRequest(new
             {
-                erro = "Relatório inválido. Use resumo-financeiro, servicos-mais-realizados ou agenda-mensal."
+                erro = "Relatório inválido."
             });
         }
 
-        if (ano is < 2000 or > 2100 || mes is < 1 or > 12)
+        if (inicio.HasValue != fim.HasValue || (inicio.HasValue && (fim!.Value.Date < inicio.Value.Date || (fim.Value.Date-inicio.Value.Date).TotalDays>731 || inicio.Value.Year<2000 || fim.Value.Year>2100)))
+            return BadRequest(new { erro = "Informe um período válido de até 24 meses." });
+        if (!inicio.HasValue && (ano is < 2000 or > 2100 || mes is < 1 or > 12))
             return BadRequest(new { erro = "Informe um mês e um ano válidos." });
 
         try
@@ -55,7 +59,9 @@ public sealed class RelatoriosController : ControllerBase
             // CultureInfo.CurrentUICulture flows with async operations for this request.
             CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo(
                 string.Equals(idioma, "en", StringComparison.OrdinalIgnoreCase) ? "en-US" : "pt-BR");
-            var arquivo = await _relatorioService.GerarRelatorioAsync(
+            var arquivo = inicio.HasValue && fim.HasValue
+                ? await _relatorioService.GerarRelatorioPeriodoAsync(usuarioId,tipoRelatorio,inicio.Value,fim.Value)
+                : await _relatorioService.GerarRelatorioAsync(
                 usuarioId,
                 tipoRelatorio,
                 ano,
