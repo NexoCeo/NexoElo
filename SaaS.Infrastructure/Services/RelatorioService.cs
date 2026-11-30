@@ -94,6 +94,8 @@ public sealed class RelatorioService : IRelatorioService
         return GerarArquivo(dados,tipo,$"{inicio:yyyy-MM-dd}_{fim:yyyy-MM-dd}");
     }
 
+    public Task<List<string>> ObterDiasComMovimentoAsync(int usuarioId) => _relatorioRepository.ObterDiasComMovimentoAsync(usuarioId);
+
     private static RelatorioArquivoModel GerarArquivo(RelatorioMensalModel dados, TipoRelatorio tipo, string referencia)
     {
         var conteudo = Document.Create(document =>
