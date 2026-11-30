@@ -2,6 +2,8 @@ namespace SaaS.Domain.Models;
 
 public sealed class RelatorioMensalModel
 {
+    public decimal FaturamentoAnterior { get; set; }
+    public List<RelatorioClienteHistoricoModel> ClientesHistorico { get; set; } = [];
     public string ResponsavelNome { get; set; } = string.Empty;
     public string ResponsavelTipo { get; set; } = string.Empty;
     public DateTime PeriodoInicio { get; set; }
@@ -34,6 +36,9 @@ public sealed class RelatorioFaturamentoDiaModel
 public sealed class RelatorioAgendamentoItemModel
 {
     public DateTime DataAgendamento { get; set; }
+    public int? ClienteId { get; set; }
+    public string PagamentoStatus { get; set; } = "NAO_INFORMADO";
+    public decimal? PagamentoValor { get; set; }
     public string ClienteNome { get; set; } = string.Empty;
     public string PrestadorNome { get; set; } = string.Empty;
     public string ServicoNome { get; set; } = string.Empty;
@@ -45,4 +50,13 @@ public sealed class RelatorioArquivoModel
 {
     public string NomeArquivo { get; set; } = string.Empty;
     public byte[] Conteudo { get; set; } = [];
+}
+
+public sealed class RelatorioClienteHistoricoModel
+{
+    public int ClienteId { get; set; }
+    public string Nome { get; set; } = string.Empty;
+    public DateTime Primeiro { get; set; }
+    public DateTime Ultimo { get; set; }
+    public int ConcluidosPeriodo { get; set; }
 }
