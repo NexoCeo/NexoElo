@@ -85,6 +85,17 @@ public sealed class RelatorioService : IRelatorioService
             ano,
             mes);
 
+        return GerarArquivo(dados,tipo,$"{ano:D4}-{mes:D2}");
+    }
+
+    public async Task<RelatorioArquivoModel> GerarRelatorioPeriodoAsync(int usuarioId, TipoRelatorio tipo, DateTime inicio, DateTime fim)
+    {
+        var dados=await _relatorioRepository.ObterRelatorioPeriodoAsync(usuarioId,inicio,fim);
+        return GerarArquivo(dados,tipo,$"{inicio:yyyy-MM-dd}_{fim:yyyy-MM-dd}");
+    }
+
+    private static RelatorioArquivoModel GerarArquivo(RelatorioMensalModel dados, TipoRelatorio tipo, string referencia)
+    {
         var conteudo = Document.Create(document =>
         {
             document.Page(page =>
@@ -106,7 +117,7 @@ public sealed class RelatorioService : IRelatorioService
 
         return new RelatorioArquivoModel
         {
-            NomeArquivo = $"{tipo.ToFileName()}-{ano:D4}-{mes:D2}.pdf",
+            NomeArquivo = $"{tipo.ToFileName()}-{referencia}.pdf",
             Conteudo = conteudo
         };
     }
@@ -119,7 +130,7 @@ public sealed class RelatorioService : IRelatorioService
         container.Column(column =>
         {
             column.Spacing(5);
-            column.Item().Text(ObterTitulo(tipo))
+            column.Item().Text(tipo == TipoRelatorio.AGENDA_MENSAL && (dados.PeriodoInicio.Day != 1 || dados.PeriodoFim != dados.PeriodoInicio.AddMonths(1).AddDays(-1)) ? Texto("Agenda do período","Calendar by period") : tipo == TipoRelatorio.RESUMO_FINANCEIRO && (dados.PeriodoInicio.Day != 1 || dados.PeriodoFim != dados.PeriodoInicio.AddMonths(1).AddDays(-1)) ? Texto("Resumo financeiro","Financial summary") : ObterTitulo(tipo))
                 .FontSize(22)
                 .SemiBold()
                 .FontColor(CorPrimaria);
