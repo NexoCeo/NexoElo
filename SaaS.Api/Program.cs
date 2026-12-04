@@ -230,6 +230,14 @@ var app = builder.Build();
 
 await GarantirArmazenamentoUploads(app);
 await GerarSlugsPendentes(app);
+try
+{
+    await SaaS.Api.Controllers.MetaFinanceiraController.GarantirTabelaAsync(app.Configuration);
+}
+catch (Exception ex)
+{
+    app.Logger.LogError(ex, "Nao foi possivel preparar a tabela metas_financeiras. Verifique as permissoes do banco.");
+}
 
 app.UseExceptionHandler();
 app.UseForwardedHeaders();
