@@ -393,11 +393,12 @@ namespace SaaS.Api.Controllers
             var fim = DateTime.SpecifyKind(fimPeriodo?.UtcDateTime ?? DateTime.UtcNow, DateTimeKind.Unspecified);
             var inicio = inicioPeriodo.HasValue ? DateTime.SpecifyKind(inicioPeriodo.Value.UtcDateTime, DateTimeKind.Unspecified) : fim.AddMonths(-meses);
             const string sql = @"
-                WITH recorrencia_agrupada AS (
-                    SELECT A.CLIENTE_FK,
-                        COUNT(*) FILTER (WHERE A.DATA_AGENDAMENTO < @Inicio) AS anteriores,
-                        COUNT(*) FILTER (WHERE A.DATA_AGENDAMENTO >= @Inicio) AS atuais,
-                        MAX(A.DATA_AGENDAMENTO) AS ultimo
+                WITH atendimentos_base AS (
+                    SELECT A.CLIENTE_FK, A.DATA_AGENDAMENTO,
+                        LAG(A.DATA_AGENDAMENTO) OVER (
+                            PARTITION BY A.CLIENTE_FK
+                            ORDER BY A.DATA_AGENDAMENTO, A.ID_AGENDAMENTO
+                        ) AS anterior
                     FROM AGENDAMENTOS A
                     JOIN SERVICOS S ON S.ID_SERVICO = A.SERVICO_FK
                     WHERE (S.USUARIO_FK = @UsuarioId OR A.PRESTADOR_FK = @UsuarioId)
@@ -408,13 +409,24 @@ namespace SaaS.Api.Controllers
                           SELECT 1 FROM AGENDAMENTO_SERVICOS APS
                           WHERE APS.AGENDAMENTO_FK = A.ID_AGENDAMENTO AND APS.PROFISSIONAL_FK = @ProfissionalId
                       ))
-                    GROUP BY A.CLIENTE_FK
+                ),
+                recorrencia_agrupada AS (
+                    SELECT CLIENTE_FK,
+                        COUNT(*) FILTER (WHERE DATA_AGENDAMENTO < @Inicio) AS anteriores,
+                        COUNT(*) FILTER (WHERE DATA_AGENDAMENTO >= @Inicio) AS atuais,
+                        MAX(DATA_AGENDAMENTO) AS ultimo,
+                        COALESCE(SUM(EXTRACT(EPOCH FROM (DATA_AGENDAMENTO - anterior)) / 86400.0)
+                            FILTER (WHERE DATA_AGENDAMENTO >= @Inicio AND anterior IS NOT NULL), 0) AS dias_retorno,
+                        COUNT(*) FILTER (WHERE DATA_AGENDAMENTO >= @Inicio AND anterior IS NOT NULL) AS retornos
+                    FROM atendimentos_base
+                    GROUP BY CLIENTE_FK
                 )
                 SELECT c.CLIENTE_FK, COALESCE(u.NOME_USUARIO, 'Cliente #' || c.CLIENTE_FK),
                        c.atuais, c.anteriores, c.ultimo,
                        CASE WHEN c.atuais >= 2 OR (c.atuais >= 1 AND c.anteriores >= 1) THEN 'recurring'
                             WHEN c.atuais = 1 AND c.anteriores = 0 THEN 'fresh'
-                            ELSE 'inactive' END
+                            ELSE 'inactive' END,
+                       c.dias_retorno, c.retornos
                 FROM recorrencia_agrupada c
                 LEFT JOIN CLIENTES cl ON cl.ID_CLIENTE = c.CLIENTE_FK
                 LEFT JOIN USUARIOS u ON u.ID_USUARIO = cl.USUARIO_FK
@@ -430,8 +442,12 @@ namespace SaaS.Api.Controllers
             var groups = new Dictionary<string, List<object>> {
                 ["recurring"] = new(), ["fresh"] = new(), ["inactive"] = new()
             };
+            decimal diasRetorno = 0;
+            long retornos = 0;
             while (await reader.ReadAsync())
             {
+                diasRetorno += reader.GetDecimal(6);
+                retornos += reader.GetInt64(7);
                 groups[reader.GetString(5)].Add(new {
                     clienteId = reader.GetInt32(0), nome = reader.GetString(1),
                     atendimentosPeriodo = reader.GetInt64(2),
@@ -444,7 +460,9 @@ namespace SaaS.Api.Controllers
             var inactive = groups["inactive"].Count;
             var total = recurring + fresh + inactive;
             decimal Percent(long count) => total == 0 ? 0 : Math.Round(100m * count / total, 2);
-            return Ok(new { recurring, fresh, inactive, total,
+            // Media ponderada por intervalo de retorno, nao por cliente.
+            decimal? averageReturnDays = retornos > 0 ? Math.Round(diasRetorno / retornos, 1) : null;
+            return Ok(new { recurring, fresh, inactive, total, averageReturnDays,
                 recurringPercent = Percent(recurring), freshPercent = Percent(fresh), inactivePercent = Percent(inactive), clients = groups });
         }
 
