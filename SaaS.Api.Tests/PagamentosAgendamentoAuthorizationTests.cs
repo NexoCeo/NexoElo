@@ -10,6 +10,7 @@ public class PagamentosAgendamentoAuthorizationTests
 {
     [Theory]
     [InlineData(nameof(PagamentosAgendamentoController.MinhaConfiguracao))]
+    [InlineData(nameof(PagamentosAgendamentoController.SincronizarMinhaConfiguracao))]
     [InlineData(nameof(PagamentosAgendamentoController.SalvarConfiguracao))]
     [InlineData(nameof(PagamentosAgendamentoController.DadosCadastrais))]
     [InlineData(nameof(PagamentosAgendamentoController.SalvarDadosCadastrais))]

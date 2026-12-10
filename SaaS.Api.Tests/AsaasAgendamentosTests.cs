@@ -59,6 +59,42 @@ public class AsaasAgendamentosTests
     public void AceitaApenasLinksHttpsAsaas(string url,bool valido)=>Assert.Equal(valido,AsaasAgendamentos.UrlSegura(url));
 
     [Fact]
+    public void ErroAsaasNaoRevelaDadosPessoaisNemToken()
+    {
+        var falha=AsaasFalha.Interpretar(400,"""{"errors":[{"code":"invalid_object","description":"O email titular@example.com já está em uso."}]}""");
+        Assert.Equal("invalid_object",falha.Codigo);
+        Assert.Contains("já está cadastrado",falha.Detalhe);
+        Assert.DoesNotContain("titular@example.com",falha.Detalhe);
+        Assert.DoesNotContain("titular@example.com",falha.Message);
+        var outra=AsaasFalha.Interpretar(401,"""{"errors":[{"code":"segredo123","description":"token secreto"}]}""");
+        Assert.Equal("erro_http",outra.Codigo);
+        Assert.DoesNotContain("segredo",outra.Message);
+        Assert.Contains("chave API",outra.Detalhe);
+    }
+
+    [Fact]
+    public async Task SimulacaoNaoPodeSerExecutadaEmProducao()
+    {
+        Assert.False(Criar("producao").SimulacaoSandbox);
+        Assert.True(Criar().SimulacaoSandbox);
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>Criar("producao").Chamar(HttpMethod.Post,"sandbox/myAccount/approve","ficticia"));
+    }
+
+    [Theory]
+    [InlineData("APPROVED",true)]
+    [InlineData("PENDING",false)]
+    [InlineData("AWAITING_APPROVAL",false)]
+    [InlineData("REJECTED",false)]
+    [InlineData("invalido",false)]
+    public void SomenteStatusGeralAprovadoLiberaConta(string general,bool aprovada)
+    {
+        using var doc=JsonDocument.Parse(JsonSerializer.Serialize(new {general,commercialInfo="APPROVED",documentation="PENDING"}));
+        var situacao=SituacaoAsaas.Ler(doc.RootElement);
+        Assert.Equal(aprovada,situacao.Aprovada);
+        Assert.Equal("PENDING",situacao.Documentation);
+    }
+
+    [Fact]
     public void CalculaTotalDoCheckoutEmCentavos()
     {
         using var json=JsonDocument.Parse("""{"items":[{"value":50.00,"quantity":1},{"value":2.05,"quantity":1}]}""");

@@ -31,7 +31,8 @@ public sealed class PagamentosAgendamentoController : ControllerBase
     public sealed record ModoPagamentoRequest(string Modalidade);
     public sealed record ConfiguracaoPagamentoResponse(string Modalidade, bool OnlineDisponivel,
         bool ContaConectada, string? ContaAsaas = null,
-        int TarifaCartaoBps = 299, long TarifaCartaoFixaCentavos = 49, long TarifaPixCentavos = 199);
+        int TarifaCartaoBps = 299, long TarifaCartaoFixaCentavos = 49, long TarifaPixCentavos = 199, DiagnosticoAsaas? Diagnostico = null);
+    public sealed record DiagnosticoAsaas(string Codigo,string Mensagem,string? Etapa=null,int? HttpAsaas=null,string? CodigoAsaas=null,SituacaoAsaas? Situacao=null);
     private sealed record Cobranca(int AgendamentoId, int RecebedorId, int ClienteId, decimal Valor,
         string StatusAgendamento, string Modalidade, string? ContaAsaas);
 
@@ -87,20 +88,75 @@ public sealed class PagamentosAgendamentoController : ControllerBase
             rd.IsDBNull(3)?null:rd.GetString(3),rd.GetBoolean(4),rd.IsDBNull(5)?null:rd.GetDateTime(5));
     }
 
-    private async Task<bool> ContaApta(Conta conta, int id)
+    private async Task<(bool Apta,DiagnosticoAsaas? Diagnostico)> ConsultarConta(Conta conta,int id,bool simular=false)
     {
-        if (!Asaas.Habilitado || conta.Id is null || conta.Chave is null || conta.Ambiente != Asaas.Ambiente) return false;
+        if(conta.Id is null) return (false,new(conta.Criando?"CRIACAO_PENDENTE":"SEM_CONTA",conta.Criando?"Criação da conta em conciliação.":"Nenhuma conta recebedora cadastrada."));
+        string etapa="configuracao";
+        SituacaoAsaas? situacao=null;
         try
         {
-            var status=await Asaas.Chamar(HttpMethod.Get,"myAccount/status",Asaas.Decifrar(conta.Chave,id));
-            return AsaasAgendamentos.Texto(status,"general")=="APPROVED";
+            if(!Asaas.Habilitado) throw new InvalidOperationException("Asaas desabilitado.");
+            if(conta.Ambiente!=Asaas.Ambiente)
+            {
+                _logger.LogWarning("Asaas recebedor {Id}: ambiente da subconta diferente do ambiente configurado.",id);
+                return (false,new("AMBIENTE_DIVERGENTE","A conta pertence a outro ambiente do Asaas.",etapa));
+            }
+            if(string.IsNullOrWhiteSpace(conta.Chave))
+            {
+                _logger.LogWarning("Asaas recebedor {Id}: credencial da subconta ausente.",id);
+                return (false,new("CREDENCIAL_AUSENTE","Credencial da subconta ausente. Contate o suporte.",etapa));
+            }
+            etapa="descriptografia";
+            var chave=Asaas.Decifrar(conta.Chave,id);
+            etapa="myAccount/status";
+            situacao=SituacaoAsaas.Ler(await Asaas.Chamar(HttpMethod.Get,etapa,chave));
+            // Somente a sincronização autenticada pode pedir aprovação simulada.
+            // Nunca executar a simulação na leitura pública, checkout ou produção.
+            if(simular && Asaas.SimulacaoSandbox && situacao.General is "PENDING" or "AWAITING_APPROVAL" or "REJECTED" or "NOT_APPROVED")
+            {
+                etapa="sandbox/myAccount/approve";
+                await Asaas.Chamar(HttpMethod.Post,etapa,chave);
+                _logger.LogInformation("Asaas Sandbox: solicitação de aprovação simulada aceita para recebedor {Id}.",id);
+                etapa="myAccount/status";
+                situacao=SituacaoAsaas.Ler(await Asaas.Chamar(HttpMethod.Get,etapa,chave));
+            }
+            _logger.LogInformation("Asaas recebedor {Id}: general={General}, commercialInfo={Commercial}, bankAccountInfo={Bank}, documentation={Docs}.",
+                id,situacao.General,situacao.CommercialInfo,situacao.BankAccountInfo,situacao.Documentation);
+            if(situacao.Aprovada)return (true,new("APPROVED","Conta aprovada pelo Asaas.",etapa,Situacao:situacao));
+            if(situacao.General is null or "DESCONHECIDO")
+            {
+                _logger.LogWarning("Asaas recebedor {Id}: resposta de situação cadastral sem status geral reconhecido.",id);
+                return (false,new("STATUS_INVALIDO","O Asaas retornou uma situação cadastral não reconhecida.",etapa,Situacao:situacao));
+            }
+            return (false,new("CADASTRO_PENDENTE","A aprovação geral ainda não foi confirmada pelo Asaas.",etapa,Situacao:situacao));
         }
-        catch (Exception ex) when (ex is AsaasFalha or HttpRequestException or TaskCanceledException or InvalidOperationException or System.Security.Cryptography.CryptographicException)
+        catch(AsaasFalha ex)
         {
-            _logger.LogWarning("Não foi possível verificar a habilitação Asaas do recebedor {Id}.",id);
-            return false;
+            _logger.LogWarning("Asaas recebedor {Id}: etapa {Etapa}, HTTP {Status}, código {Codigo}, motivo {Motivo}.",id,etapa,ex.Status,ex.Codigo,ex.Detalhe);
+            return (false,new("ASAAS_HTTP",ex.Detalhe,etapa,ex.Status,ex.Codigo,situacao));
+        }
+        catch(Exception ex) when(ex is HttpRequestException or TaskCanceledException or InvalidOperationException or FormatException or JsonException or System.Security.Cryptography.CryptographicException)
+        {
+            var codigo=ex switch {
+                System.Security.Cryptography.CryptographicException or FormatException=>"CRIPTOGRAFIA",
+                TaskCanceledException=>"TIMEOUT",
+                HttpRequestException=>"FALHA_REDE",
+                JsonException=>"RESPOSTA_INVALIDA",
+                _=>"CONFIGURACAO"
+            };
+            var motivo=codigo switch {
+                "CRIPTOGRAFIA"=>"Não foi possível descriptografar a chave da subconta. Verifique Asaas__EncryptionKey no Render.",
+                "TIMEOUT"=>"O Asaas excedeu o tempo de resposta.",
+                "FALHA_REDE"=>"Não foi possível comunicar com a API do Asaas.",
+                "RESPOSTA_INVALIDA"=>"O Asaas retornou uma resposta inválida.",
+                _=>"Configuração Asaas indisponível. Verifique as variáveis no Render."
+            };
+            _logger.LogWarning("Asaas recebedor {Id}: etapa {Etapa}, código {Codigo}, motivo {Motivo}, exceção {Tipo}.",id,etapa,codigo,motivo,ex.GetType().Name);
+            return (false,new(codigo,motivo,etapa,Situacao:situacao));
         }
     }
+
+    private async Task<bool> ContaApta(Conta conta,int id)=>(await ConsultarConta(conta,id)).Apta;
 
     [HttpGet("configuracao/{recebedorId:int}")]
     [AllowAnonymous]
@@ -115,14 +171,23 @@ public sealed class PagamentosAgendamentoController : ControllerBase
 
     [HttpGet("minha-configuracao")]
     [Authorize(Roles="EMPRESA,AUTONOMO")]
-    public async Task<IActionResult> MinhaConfiguracao()
+    [ResponseCache(NoStore=true,Location=ResponseCacheLocation.None)]
+    public Task<IActionResult> MinhaConfiguracao()=>ConsultarMinhaConta(false);
+
+    [HttpPost("minha-configuracao")]
+    [Authorize(Roles="EMPRESA,AUTONOMO")]
+    [ResponseCache(NoStore=true,Location=ResponseCacheLocation.None)]
+    public Task<IActionResult> SincronizarMinhaConfiguracao()=>ConsultarMinhaConta(true);
+
+    private async Task<IActionResult> ConsultarMinhaConta(bool simular)
     {
         if(!User.TryGetUsuarioId(out var id)) return Unauthorized();
         await using var conn=await OpenAsync();
         var conta=await LerConfig(conn,id);
-        var apta=await ContaApta(conta,id);
+        if(!await RecebedorAutorizado(conn,id))return Forbid();
+        var (apta,diagnostico)=await ConsultarConta(conta,id,simular);
         return Ok(new ConfiguracaoPagamentoResponse(conta.Modalidade,apta && conta.Modalidade is "ONLINE" or "AMBOS",
-            apta,conta.Id,TarifaPercentualBps(),TarifaFixaCentavos(),TarifaPixCentavos()));
+            apta,conta.Id,TarifaPercentualBps(),TarifaFixaCentavos(),TarifaPixCentavos(),diagnostico));
     }
 
     [HttpPut("minha-configuracao")]
@@ -133,8 +198,11 @@ public sealed class PagamentosAgendamentoController : ControllerBase
         var modo=request.Modalidade?.Trim().ToUpperInvariant();
         if(modo is not ("PRESENCIAL" or "ONLINE" or "AMBOS")) return BadRequest(new {erro="Modalidade inválida."});
         await using var conn=await OpenAsync();
-        if(modo!="PRESENCIAL" && !await ContaApta(await LerConfig(conn,id),id))
-            return Conflict(new {erro="Conclua a aprovação da conta Asaas antes de aceitar pagamentos online."});
+        if(modo!="PRESENCIAL")
+        {
+            var (apta,diagnostico)=await ConsultarConta(await LerConfig(conn,id),id);
+            if(!apta)return Conflict(new {erro=diagnostico?.Mensagem??"Conclua a aprovação da conta Asaas antes de aceitar pagamentos online.",diagnostico});
+        }
         await using var cmd=new NpgsqlCommand(@"INSERT INTO configuracoes_pagamento_asaas(usuario_fk,modalidade)
             VALUES(@id,@modo) ON CONFLICT(usuario_fk) DO UPDATE SET modalidade=EXCLUDED.modalidade,atualizado_em=NOW()",conn);
         cmd.Parameters.AddWithValue("id",id);cmd.Parameters.AddWithValue("modo",modo!);
@@ -367,8 +435,8 @@ public sealed class PagamentosAgendamentoController : ControllerBase
         {
             await using var reset=new NpgsqlCommand("UPDATE configuracoes_pagamento_asaas SET criando=false WHERE usuario_fk=@id AND asaas_account_id IS NULL",conn);
             reset.Parameters.AddWithValue("id",id);await reset.ExecuteNonQueryAsync();
-            _logger.LogWarning("Asaas rejeitou criação de subconta {Id}: HTTP {Status}",id,ex.Status);
-            return StatusCode(422,new {erro="O Asaas recusou o cadastro. Confira CPF/CNPJ, dados comerciais e habilitação da conta-pai."});
+            _logger.LogWarning("Asaas rejeitou criação de subconta {Id}: HTTP {Status}, código {Codigo}, motivo {Motivo}",id,ex.Status,ex.Codigo,ex.Detalhe);
+            return StatusCode(422,new {erro=ex.Detalhe,httpAsaas=ex.Status,codigoAsaas=ex.Codigo,etapa="accounts"});
         }
         catch(Exception)
         {
@@ -400,8 +468,16 @@ public sealed class PagamentosAgendamentoController : ControllerBase
             }
             return Ok(documentos);
         }
-        catch(Exception ex) when(ex is AsaasFalha or HttpRequestException or TaskCanceledException or InvalidOperationException)
-        {return StatusCode(503,new {erro="Não foi possível consultar os documentos Asaas."});}
+        catch(AsaasFalha ex)
+        {
+            _logger.LogWarning("Asaas documentos recebedor {Id}: HTTP {Status}, código {Codigo}, motivo {Motivo}",id,ex.Status,ex.Codigo,ex.Detalhe);
+            return StatusCode(503,new {erro=ex.Detalhe,httpAsaas=ex.Status,codigoAsaas=ex.Codigo,etapa="myAccount/documents"});
+        }
+        catch(Exception ex) when(ex is HttpRequestException or TaskCanceledException or InvalidOperationException or FormatException or JsonException or System.Security.Cryptography.CryptographicException)
+        {
+            _logger.LogWarning("Asaas documentos recebedor {Id}: falha {Tipo}.",id,ex.GetType().Name);
+            return StatusCode(503,new {erro="Não foi possível consultar os documentos Asaas.",etapa="myAccount/documents",codigo=ex.GetType().Name});
+        }
     }
 
     private async Task<Cobranca?> LerCobranca(NpgsqlConnection conn, int agendamentoId)
