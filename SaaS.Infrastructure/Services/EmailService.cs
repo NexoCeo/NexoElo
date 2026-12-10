@@ -1,25 +1,30 @@
 using System.Text.Encodings.Web;
-using System.Net.Sockets;
-using MailKit.Net.Smtp;
-using MailKit.Security;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Net.Mail;
+using System.Text.Json;
 using Microsoft.Extensions.Configuration;
-using MimeKit;
+using Microsoft.Extensions.Logging;
 using SaaS.Application.Exceptions;
 using SaaS.Application.Interfaces.Services;
 
 namespace SaaS.Infrastructure.Services
 {
-    public class EmailService : IEmailService
+    public sealed class EmailService : IEmailService
     {
         private readonly IConfiguration _config;
-        private readonly ISmtpClientFactory _smtpClientFactory;
+        private readonly IHttpClientFactory _http;
+        private readonly ILogger<EmailService> _logger;
+        private readonly SemaphoreSlim _tokenLock = new(1, 1);
+        private string? _accessToken;
+        private DateTimeOffset _tokenExpiraEm;
 
-        public EmailService(
-            IConfiguration config,
-            ISmtpClientFactory smtpClientFactory)
+        public EmailService(IConfiguration config, IHttpClientFactory http, ILogger<EmailService> logger)
         {
             _config = config;
-            _smtpClientFactory = smtpClientFactory;
+            _http = http;
+            _logger = logger;
         }
 
         public Task EnviarCodigoAsync(string destino, string codigo, string nomeUsuario)
@@ -81,128 +86,225 @@ namespace SaaS.Infrastructure.Services
             return EnviarAsync(destino, "Seu acesso profissional ao NexoCEO", corpo);
         }
 
+
         private async Task EnviarAsync(string destino, string assunto, string corpoHtml)
         {
+            var etapa = "configuracao";
             try
             {
-                var remetente = ObterConfiguracao("Email:From");
-                var nomeRemetente = ObterConfiguracao("Email:Name");
-                var smtpHost = ObterConfiguracao("Email:SmtpHost");
-                var smtpPort = ObterPortaSmtp();
-                var smtpUsuario = ObterConfiguracao("Email:Username");
-                var smtpCredencial = ObterConfiguracao("Email:Password");
+                var from = EmailValido(Obrigatoria("From"));
+                var to = EmailValido(destino);
+                var accountId = Obrigatoria("AccountId");
+                if (!accountId.All(char.IsAsciiDigit))
+                    throw Falha("zoho_configuration", "Zoho:AccountId deve conter somente digitos.");
 
-                var mensagem = new MimeMessage();
-                mensagem.From.Add(new MailboxAddress(nomeRemetente, remetente));
-                mensagem.To.Add(MailboxAddress.Parse(destino));
-                mensagem.Subject = assunto;
-                mensagem.Body = new TextPart("html") { Text = corpoHtml };
+                var api = BaseUrl("ApiUrl", "https://mail.zoho.com", "mail");
+                // Validate all required OAuth settings before starting network I/O.
+                _ = Obrigatoria("ClientId");
+                _ = Obrigatoria("ClientSecret");
+                _ = Obrigatoria("RefreshToken");
+                _ = BaseUrl("AccountsUrl", "https://accounts.zoho.com", "accounts");
 
-                using var client = _smtpClientFactory.Create();
-                const int timeoutMilliseconds = 15_000;
-                client.Timeout = timeoutMilliseconds;
-                using var timeout = new CancellationTokenSource(timeoutMilliseconds);
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                using var client = _http.CreateClient("ZohoMail");
 
-                await client.ConnectAsync(
-                    smtpHost,
-                    smtpPort,
-                    SecureSocketOptions.StartTls,
-                    timeout.Token);
-                await client.AuthenticateAsync(
-                    smtpUsuario,
-                    smtpCredencial,
-                    timeout.Token);
-                await client.SendAsync(mensagem, timeout.Token);
-                await client.DisconnectAsync(true, timeout.Token);
+                etapa = "oauth";
+                var token = await ObterTokenAsync(client, null, timeout.Token);
+                etapa = "envio";
+                using var primeira = await EnviarMensagemAsync(client, api, accountId, token, from, to, assunto, corpoHtml, timeout.Token);
+                if (primeira.StatusCode == HttpStatusCode.Unauthorized)
+                {
+                    // Retry only after an explicit HTTP 401 rejection. Never retry ambiguous
+                    // network timeouts, because the provider may already have sent the email.
+                    etapa = "oauth";
+                    token = await ObterTokenAsync(client, token, timeout.Token);
+                    etapa = "envio";
+                    using var segunda = await EnviarMensagemAsync(client, api, accountId, token, from, to, assunto, corpoHtml, timeout.Token);
+                    await VerificarEnvioAsync(segunda, timeout.Token);
+                }
+                else
+                {
+                    await VerificarEnvioAsync(primeira, timeout.Token);
+                }
+                _logger.LogInformation("Zoho Mail API: mensagem aceita para envio.");
             }
-            catch (OperationCanceledException ex)
+            catch (EmailEnvioException ex)
             {
-                throw new EmailEnvioException(
-                    "smtp_timeout",
-                    "O servidor SMTP nao respondeu dentro do tempo limite.",
-                    ex);
+                _logger.LogWarning("Zoho Mail API: falha na etapa {Etapa}; codigo {Codigo}.", etapa, ex.Codigo);
+                throw;
             }
-            catch (MailKit.Security.AuthenticationException ex)
+            catch (OperationCanceledException)
             {
-                throw new EmailEnvioException(
-                    "smtp_authentication",
-                    "O servidor SMTP recusou as credenciais configuradas.",
-                    ex);
+                _logger.LogWarning("Zoho Mail API: timeout na etapa {Etapa}.", etapa);
+                throw Falha("zoho_timeout", "Tempo limite excedido na comunicacao HTTPS com o Zoho.");
             }
-            catch (SmtpCommandException ex)
+            catch (HttpRequestException)
             {
-                throw new EmailEnvioException(
-                    ObterCodigoComandoSmtp(ex),
-                    "O servidor SMTP recusou o envio da mensagem.",
-                    ex);
+                _logger.LogWarning("Zoho Mail API: falha de rede na etapa {Etapa}.", etapa);
+                throw Falha("zoho_connection", "Nao foi possivel conectar a API HTTPS do Zoho.");
             }
-            catch (SmtpProtocolException ex)
+            catch (JsonException)
             {
-                throw new EmailEnvioException(
-                    "smtp_protocol",
-                    "A comunicacao com o servidor SMTP falhou.",
-                    ex);
-            }
-            catch (SocketException ex)
-            {
-                throw new EmailEnvioException(
-                    "smtp_connection",
-                    "Nao foi possivel conectar ao servidor SMTP.",
-                    ex);
-            }
-            catch (IOException ex)
-            {
-                throw new EmailEnvioException(
-                    "smtp_connection",
-                    "A conexao com o servidor SMTP foi interrompida.",
-                    ex);
-            }
-            catch (InvalidOperationException ex)
-            {
-                throw new EmailEnvioException(
-                    "smtp_configuration",
-                    "A configuracao do servidor SMTP e invalida.",
-                    ex);
+                _logger.LogWarning("Zoho Mail API: resposta JSON invalida na etapa {Etapa}.", etapa);
+                throw Falha("zoho_response", "Resposta inesperada da API Zoho.");
             }
             catch (Exception ex)
             {
-                throw new EmailEnvioException(
-                    "smtp_unknown",
-                    "Nao foi possivel enviar o email pelo servidor SMTP configurado.",
-                    ex);
+                // Never log response bodies, message content, addresses or raw exceptions
+                // from third-party transports that may contain credentials.
+                _logger.LogWarning("Zoho Mail API: falha na etapa {Etapa}; tipo {Tipo}.", etapa, ex.GetType().Name);
+                throw Falha("zoho_unknown", "Nao foi possivel enviar a mensagem pelo Zoho.");
             }
         }
 
-        private static string ObterCodigoComandoSmtp(SmtpCommandException exception)
+        private async Task<string> ObterTokenAsync(HttpClient client, string? rejeitado, CancellationToken ct)
         {
-            return exception.ErrorCode switch
+            await _tokenLock.WaitAsync(ct);
+            try
             {
-                SmtpErrorCode.SenderNotAccepted => "smtp_sender_rejected",
-                SmtpErrorCode.RecipientNotAccepted => "smtp_recipient_rejected",
-                SmtpErrorCode.MessageNotAccepted => "smtp_message_rejected",
-                _ => "smtp_command"
-            };
+                if (!string.IsNullOrWhiteSpace(_accessToken) && DateTimeOffset.UtcNow < _tokenExpiraEm
+                    && (rejeitado == null || !string.Equals(_accessToken, rejeitado, StringComparison.Ordinal)))
+                    return _accessToken;
+
+                _accessToken = null;
+                var accounts = BaseUrl("AccountsUrl", "https://accounts.zoho.com", "accounts");
+                using var body = new FormUrlEncodedContent(new Dictionary<string, string>
+                {
+                    ["grant_type"] = "refresh_token",
+                    ["client_id"] = Obrigatoria("ClientId"),
+                    ["client_secret"] = Obrigatoria("ClientSecret"),
+                    ["refresh_token"] = Obrigatoria("RefreshToken")
+                });
+                using var request = new HttpRequestMessage(HttpMethod.Post, accounts + "/oauth/v2/token") { Content = body };
+                request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+                using var response = await client.SendAsync(request, ct);
+                if (!response.IsSuccessStatusCode)
+                {
+                    _logger.LogWarning("Zoho OAuth recusado: HTTP {Status}.", (int)response.StatusCode);
+                    throw Falha(response.StatusCode == HttpStatusCode.TooManyRequests ? "zoho_rate_limit" : "zoho_oauth",
+                        "O Zoho recusou a renovacao do token.");
+                }
+
+                using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+                var root = json.RootElement;
+                if (root.TryGetProperty("error", out var erro))
+                {
+                    var code = erro.ValueKind == JsonValueKind.String ? erro.GetString() : null;
+                    var safeCode = code switch
+                    {
+                        "invalid_client" => "zoho_invalid_client",
+                        "invalid_client_secret" => "zoho_invalid_client",
+                        "invalid_code" => "zoho_invalid_refresh_token",
+                        "invalid_grant" => "zoho_invalid_refresh_token",
+                        "invalid_refresh_token" => "zoho_invalid_refresh_token",
+                        "invalid_scope" => "zoho_invalid_scope",
+                        "access_denied" => "zoho_access_denied",
+                        _ => "zoho_oauth"
+                    };
+                    throw Falha(safeCode, "O Zoho recusou as credenciais OAuth.");
+                }
+                if (!root.TryGetProperty("access_token", out var token) || token.ValueKind != JsonValueKind.String
+                    || string.IsNullOrWhiteSpace(token.GetString()))
+                    throw Falha("zoho_oauth", "O Zoho nao retornou um token de acesso.");
+
+                int segundos = 3600;
+                if (root.TryGetProperty("expires_in", out var expires))
+                {
+                    if (expires.ValueKind == JsonValueKind.Number && expires.TryGetInt32(out var n)) segundos = n;
+                    else if (expires.ValueKind == JsonValueKind.String && int.TryParse(expires.GetString(), out var s)) segundos = s;
+                }
+                if (segundos <= 0) throw Falha("zoho_oauth", "O Zoho retornou token expirado.");
+                _accessToken = token.GetString()!;
+                _tokenExpiraEm = DateTimeOffset.UtcNow.AddSeconds(Math.Max(0, Math.Min(segundos, 3600) - 60));
+                _logger.LogInformation("Zoho OAuth: token de acesso renovado.");
+                return _accessToken;
+            }
+            finally { _tokenLock.Release(); }
         }
 
-        private int ObterPortaSmtp()
+        private static async Task<HttpResponseMessage> EnviarMensagemAsync(HttpClient client, string api,
+            string accountId, string token, string from, string to, string assunto, string corpo, CancellationToken ct)
         {
-            var valor = ObterConfiguracao("Email:SmtpPort");
-            return int.TryParse(valor, out var porta) && porta is > 0 and <= 65535
-                ? porta
-                : throw new InvalidOperationException(
-                    "Configuracao invalida: Email:SmtpPort deve ser uma porta valida.");
+            using var request = new HttpRequestMessage(HttpMethod.Post, api + "/api/accounts/" + accountId + "/messages");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Zoho-oauthtoken", token);
+            request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+            request.Content = JsonContent.Create(new
+            {
+                fromAddress = from, toAddress = to, subject = assunto,
+                content = corpo, mailFormat = "html", encoding = "UTF-8"
+            });
+            return await client.SendAsync(request, ct);
         }
 
-        private string ObterConfiguracao(string chave)
+        private async Task VerificarEnvioAsync(HttpResponseMessage response, CancellationToken ct)
         {
-            return ObterConfiguracaoOpcional(chave)
-                ?? throw new InvalidOperationException($"Configuracao obrigatoria ausente: {chave}.");
+            var http = (int)response.StatusCode;
+            if (!response.IsSuccessStatusCode)
+            {
+                _logger.LogWarning("Zoho Mail recusou envio: HTTP {Status}.", http);
+                throw Falha(CodigoStatus(http), "A API Zoho recusou o envio.");
+            }
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+            var root = json.RootElement;
+            if (!root.TryGetProperty("status", out var status) || status.ValueKind != JsonValueKind.Object
+                || !status.TryGetProperty("code", out var value) || value.ValueKind != JsonValueKind.Number
+                || !value.TryGetInt32(out var code))
+                throw Falha("zoho_response", "Resposta de envio sem status valido.");
+            if (code is not (200 or 201))
+            {
+                _logger.LogWarning("Zoho Mail recusou envio: HTTP {Status}; codigo API {ApiStatus}.", http, code);
+                throw Falha(CodigoStatus(code), "A API Zoho recusou o envio.");
+            }
+            if (!root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object
+                || !data.TryGetProperty("messageId", out var id)
+                || (id.ValueKind != JsonValueKind.String && id.ValueKind != JsonValueKind.Number)
+                || string.IsNullOrWhiteSpace(id.ToString()))
+                throw Falha("zoho_response", "Resposta de envio sem identificador da mensagem.");
         }
 
-        private string? ObterConfiguracaoOpcional(string chave)
+        private static string CodigoStatus(int status) => status switch
         {
-            var valor = _config[chave];
-            return string.IsNullOrWhiteSpace(valor) ? null : valor.Trim();
+            400 => "zoho_bad_request",
+            401 => "zoho_authentication",
+            403 => "zoho_forbidden",
+            404 => "zoho_account_not_found",
+            429 => "zoho_rate_limit",
+            >= 500 => "zoho_unavailable",
+            _ => "zoho_rejected"
+        };
+
+        private string Obrigatoria(string name)
+        {
+            var value = _config["Zoho:" + name];
+            if (string.IsNullOrWhiteSpace(value))
+                throw Falha("zoho_configuration", "Configuracao obrigatoria ausente: Zoho:" + name + ".");
+            return value.Trim();
         }
+
+        private string BaseUrl(string name, string fallback, string prefix)
+        {
+            var configured = _config["Zoho:" + name];
+            var value = string.IsNullOrWhiteSpace(configured) ? fallback : configured.Trim();
+            if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps
+                || !uri.IsDefaultPort || uri.AbsolutePath != "/" || uri.UserInfo.Length != 0
+                || uri.Query.Length != 0 || uri.Fragment.Length != 0)
+                throw Falha("zoho_configuration", "URL HTTPS invalida: Zoho:" + name + ".");
+
+            // Restrict credential-bearing requests to official Zoho hosts.
+            var suffixes = new[] { "com", "eu", "in", "com.au", "jp", "ca", "sa", "com.cn" };
+            if (!suffixes.Any(suffix => string.Equals(uri.Host, prefix + ".zoho." + suffix, StringComparison.OrdinalIgnoreCase)))
+                throw Falha("zoho_configuration", "Dominio Zoho invalido: Zoho:" + name + ".");
+            return uri.GetLeftPart(UriPartial.Authority);
+        }
+
+        private static string EmailValido(string email)
+        {
+            if (!MailAddress.TryCreate(email, out var address) || !string.Equals(address.Address, email.Trim(), StringComparison.Ordinal))
+                throw Falha("zoho_configuration", "Endereco de e-mail invalido.");
+            return address.Address;
+        }
+
+        private static EmailEnvioException Falha(string code, string message)
+            => new(code, message, new InvalidOperationException(message));
     }
 }

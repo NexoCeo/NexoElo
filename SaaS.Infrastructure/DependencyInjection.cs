@@ -27,8 +27,7 @@ namespace SaaS.Infrastructure
             services.AddScoped<IProfissionalRepository, ProfissionalRepository>();
             services.AddScoped<IFuncionamentoRepository, FuncionamentoRepository>();
             services.AddScoped<IRelatorioRepository, RelatorioRepository>();
-            services.AddSingleton<ISmtpClientFactory, SmtpClientFactory>();
-            services.AddScoped<IEmailService, EmailService>();
+            services.AddSingleton<IEmailService, EmailService>();
             services.AddScoped<IAuthService, AuthService>();
             services.AddScoped<IRelatorioService, RelatorioService>();
             services.AddScoped<IStripePaymentService, StripePaymentService>();

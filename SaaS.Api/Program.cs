@@ -82,6 +82,8 @@ builder.Services.AddScoped<WhatsAppStore>();
 builder.Services.AddScoped<WhatsAppRecoveryService>();
 builder.Services.AddHostedService<ExpiracaoAgendamentosService>();
 builder.Services.AddHttpClient();
+builder.Services.AddHttpClient("ZohoMail")
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddProblemDetails(options =>
 {
     options.CustomizeProblemDetails = context =>
