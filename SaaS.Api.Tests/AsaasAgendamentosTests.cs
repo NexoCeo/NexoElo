@@ -27,6 +27,20 @@ public class AsaasAgendamentosTests
     }
 
     [Fact]
+    public void CadastroCifradoNaoPodeSerConfundidoComCredencial()
+    {
+        var service=Criar();
+        var cipher=service.Cifrar("dados cadastrais fictícios",20,"cadastro");
+        Assert.Equal("dados cadastrais fictícios",service.Decifrar(cipher,20,"cadastro"));
+        Assert.ThrowsAny<CryptographicException>(()=>service.Decifrar(cipher,20));
+        Assert.ThrowsAny<CryptographicException>(()=>service.Decifrar(cipher,21,"cadastro"));
+        Assert.ThrowsAny<CryptographicException>(()=>Criar("producao").Decifrar(cipher,20,"cadastro"));
+        var credencial=service.Cifrar("credencial anterior",20);
+        Assert.Equal("credencial anterior",service.Decifrar(credencial,20));
+        Assert.ThrowsAny<CryptographicException>(()=>service.Decifrar(credencial,20,"cadastro"));
+    }
+
+    [Fact]
     public void TokenWebhookNaoValeParaOutroRecebedorOuAmbiente()
     {
         var service=Criar();

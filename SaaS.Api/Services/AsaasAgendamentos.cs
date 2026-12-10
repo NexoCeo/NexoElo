@@ -45,19 +45,19 @@ public sealed class AsaasAgendamentos(IConfiguration config)
         return key;
     }
     public void ValidarCriptografia()=>_ = Key();
-    private byte[] Aad(int id)=>Encoding.UTF8.GetBytes("nexoelo-asaas:"+Ambiente+":"+id);
-    public string Cifrar(string value,int id)
+    private byte[] Aad(int id,string? finalidade=null)=>Encoding.UTF8.GetBytes("nexoelo-asaas:"+Ambiente+":"+id+(finalidade is null?"":":"+finalidade));
+    public string Cifrar(string value,int id,string? finalidade=null)
     {
         var nonce=RandomNumberGenerator.GetBytes(12);var tag=new byte[16];var plain=Encoding.UTF8.GetBytes(value);var cipher=new byte[plain.Length];
-        using var aes=new AesGcm(Key(),16);aes.Encrypt(nonce,plain,cipher,tag,Aad(id));
+        using var aes=new AesGcm(Key(),16);aes.Encrypt(nonce,plain,cipher,tag,Aad(id,finalidade));
         return Convert.ToBase64String(nonce.Concat(tag).Concat(cipher).ToArray());
     }
-    public string Decifrar(string value,int id)
+    public string Decifrar(string value,int id,string? finalidade=null)
     {
         var bytes=Convert.FromBase64String(value);
         if(bytes.Length<29) throw new CryptographicException("Credencial Asaas inválida.");
         var plain=new byte[bytes.Length-28];
-        using var aes=new AesGcm(Key(),16);aes.Decrypt(bytes.AsSpan(0,12),bytes.AsSpan(28),bytes.AsSpan(12,16),plain,Aad(id));
+        using var aes=new AesGcm(Key(),16);aes.Decrypt(bytes.AsSpan(0,12),bytes.AsSpan(28),bytes.AsSpan(12,16),plain,Aad(id,finalidade));
         return Encoding.UTF8.GetString(plain);
     }
     public string TokenWebhook(int id)

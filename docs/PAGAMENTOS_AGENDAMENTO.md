@@ -23,3 +23,7 @@ As assinaturas do NexoElo permanecem na Stripe. Este módulo usa subcontas Asaas
 - Falha de rede durante criação de conta ou checkout pode deixar uma reserva de conciliação. Não repetir automaticamente: consultar Asaas e reconciliar manualmente para não duplicar cobrança/subconta.
 - Pagamento presencial preservado. Estornos e disputas não são automatizados; conciliar pelo Asaas, não liberar cancelamento de atendimento online pago sem política de estorno. Validação de checkout e onboarding em Sandbox necessária; tarifas e habilitação dependem do contrato.
 - Docs: https://docs.asaas.com/reference/criar-subconta ; https://docs.asaas.com/reference/criar-novo-checkout ; https://docs.asaas.com/docs/eventos-para-checkout .
+
+## Dados cadastrais
+
+Aplique também `database/migrations/20261210_dados_cadastrais_asaas.sql`. O GET autenticado `dados-cadastrais` carrega nome, e-mail, telefone e CNPJ de USUARIOS/EMPRESAS na primeira visita. O cadastro atual não guarda endereço postal, CPF de autônomo, natureza jurídica, renda ou nascimento. Não são inferidos a partir de coordenadas. O titular pode salvar os complementos como rascunho ou ao criar a subconta; o cadastro financeiro é cifrado por recebedor e ambiente, com finalidade separada da credencial. Não sobrescreve o perfil geral; dados não são retornados a terceiros. Nome de exibição pode não ser razão social: confirme antes de enviar ao Asaas. A mesma chave de criptografia existente é necessária.

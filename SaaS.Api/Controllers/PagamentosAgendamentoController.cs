@@ -138,12 +138,107 @@ public sealed class PagamentosAgendamentoController : ControllerBase
         await cmd.ExecuteNonQueryAsync();return NoContent();
     }
 
+    // Somente o titular autenticado consulta os próprios dados. Nunca usar ID recebido do navegador.
+    [HttpGet("dados-cadastrais")]
+    [Authorize(Roles="EMPRESA,AUTONOMO")]
+    [ResponseCache(NoStore=true,Location=ResponseCacheLocation.None)]
+    public async Task<IActionResult> DadosCadastrais()
+    {
+        if(!User.TryGetUsuarioId(out var id)) return Unauthorized();
+        await using var conn=await OpenAsync();
+        if(!await RecebedorAutorizado(conn,id)) return Forbid();
+        try
+        {
+            // O cadastro financeiro confirmado prevalece sobre o nome de exibição do perfil.
+            await using(var saved=new NpgsqlCommand(@"SELECT dados_cipher FROM dados_cadastrais_asaas
+                WHERE usuario_fk=@id AND ambiente=@ambiente",conn))
+            {
+                saved.Parameters.AddWithValue("id",id);
+                saved.Parameters.AddWithValue("ambiente",Asaas.Ambiente);
+                if(await saved.ExecuteScalarAsync() is string cipher)
+                {
+                    var dados=JsonSerializer.Deserialize<CadastroAsaas>(Asaas.Decifrar(cipher,id,"cadastro"));
+                    if(dados is null) throw new InvalidOperationException("Cadastro inválido.");
+                    return Ok(dados);
+                }
+            }
+            await using var perfil=new NpgsqlCommand(@"SELECT U.NOME_USUARIO,U.EMAIL_USUARIO,U.TELEFONE_USUARIO,E.CNPJ_EMPRESA
+                FROM USUARIOS U LEFT JOIN EMPRESAS E ON E.USUARIO_FK=U.ID_USUARIO
+                WHERE U.ID_USUARIO=@id AND U.TIPO_USUARIO IN ('EMPRESA','AUTONOMO')",conn);
+            perfil.Parameters.AddWithValue("id",id);
+            await using var rd=await perfil.ExecuteReaderAsync();
+            if(!await rd.ReadAsync())return NotFound();
+            string Valor(int i)=>rd.IsDBNull(i)?"":rd.GetString(i);
+            // A localização existente contém coordenadas e cidade, não endereço postal.
+            // Não inferir CPF, tipo empresarial, endereço, data de nascimento ou renda.
+            return Ok(new CadastroAsaas(Valor(0),Valor(1),Valor(3),"","",Valor(2),0,"","","","",""));
+        }
+        catch(Exception ex) when(ex is System.Security.Cryptography.CryptographicException or FormatException or JsonException or InvalidOperationException)
+        {
+            _logger.LogWarning("Não foi possível recuperar dados cadastrais Asaas do recebedor {Id}.",id);
+            return StatusCode(503,new {erro="Não foi possível recuperar seus dados cadastrais. Consulte o suporte."});
+        }
+    }
+
+    private static CadastroAsaas NormalizarCadastro(CadastroAsaas dados) => new(
+        dados.Nome?.Trim()??"",dados.Email?.Trim()??"",dados.CpfCnpj?.Trim()??"",
+        dados.Nascimento?.Trim()??"",dados.TipoEmpresa?.Trim()??"",dados.Celular?.Trim()??"",
+        dados.RendaMensal,dados.Rua?.Trim()??"",dados.Numero?.Trim()??"",dados.Bairro?.Trim()??"",
+        dados.Cep?.Trim()??"",dados.Complemento?.Trim()??"");
+
+    private static bool CadastroDentroLimites(CadastroAsaas dados) =>
+        dados.Nome.Length<=200 && dados.Email.Length<=254 && dados.CpfCnpj.Length<=32
+        && (dados.Nascimento?.Length??0)<=10 && (dados.TipoEmpresa?.Length??0)<=32
+        && dados.Celular.Length<=32 && dados.RendaMensal>=0 && dados.RendaMensal<=999999999999m
+        && dados.Rua.Length<=200 && dados.Numero.Length<=32 && dados.Bairro.Length<=120
+        && dados.Cep.Length<=16 && (dados.Complemento?.Length??0)<=200;
+
+    private async Task<bool> PersistirCadastro(NpgsqlConnection conn,int id,CadastroAsaas dados)
+    {
+        // O rascunho é privado, cifrado e separado por ambiente. Não sobrescreve o perfil geral.
+        // Não altera dados de uma conta já criada ou com criação em andamento.
+        await using var tx=await conn.BeginTransactionAsync();
+        await using(var lockCmd=new NpgsqlCommand("SELECT pg_advisory_xact_lock(8742,@id)",conn,tx))
+        {lockCmd.Parameters.AddWithValue("id",id);await lockCmd.ExecuteNonQueryAsync();}
+        await using(var check=new NpgsqlCommand(@"SELECT EXISTS(SELECT 1 FROM configuracoes_pagamento_asaas
+             WHERE usuario_fk=@id AND (asaas_account_id IS NOT NULL OR criando))",conn,tx))
+        {
+            check.Parameters.AddWithValue("id",id);
+            if((bool)(await check.ExecuteScalarAsync()??false))return false;
+        }
+        await using var cmd=new NpgsqlCommand(@"INSERT INTO dados_cadastrais_asaas(usuario_fk,ambiente,dados_cipher)
+            VALUES(@id,@ambiente,@dados) ON CONFLICT(usuario_fk,ambiente) DO UPDATE SET
+            dados_cipher=EXCLUDED.dados_cipher,atualizado_em=NOW()",conn,tx);
+        cmd.Parameters.AddWithValue("id",id);
+        cmd.Parameters.AddWithValue("ambiente",Asaas.Ambiente);
+        cmd.Parameters.AddWithValue("dados",Asaas.Cifrar(JsonSerializer.Serialize(dados),id,"cadastro"));
+        await cmd.ExecuteNonQueryAsync();
+        await tx.CommitAsync();return true;
+    }
+
+    [HttpPut("dados-cadastrais")]
+    [Authorize(Roles="EMPRESA,AUTONOMO")]
+    [RequestSizeLimit(16384)]
+    public async Task<IActionResult> SalvarDadosCadastrais([FromBody] CadastroAsaas cadastro)
+    {
+        if(!User.TryGetUsuarioId(out var id))return Unauthorized();
+        cadastro=NormalizarCadastro(cadastro);
+        if(!CadastroDentroLimites(cadastro))return BadRequest(new {erro="Confira os dados cadastrais informados."});
+        await using var conn=await OpenAsync();
+        if(!await RecebedorAutorizado(conn,id))return Forbid();
+        if(!await PersistirCadastro(conn,id,cadastro))
+            return Conflict(new {erro="A conta recebedora já foi criada ou está em processamento."});
+        return NoContent();
+    }
+
     [HttpPost("conectar-asaas")]
     [Authorize(Roles="EMPRESA,AUTONOMO")]
     public async Task<IActionResult> ConectarAsaas([FromBody] CadastroAsaas cadastro)
     {
         if(!User.TryGetUsuarioId(out var id)) return Unauthorized();
         if(!Asaas.Habilitado) return StatusCode(503,new {erro="Recebimentos Asaas ainda não configurados pela plataforma."});
+        cadastro=NormalizarCadastro(cadastro);
+        if(!CadastroDentroLimites(cadastro)) return BadRequest(new {erro="Confira os dados cadastrais informados."});
         var cpf=AsaasAgendamentos.Digitos(cadastro.CpfCnpj);
         var celular=AsaasAgendamentos.Digitos(cadastro.Celular);
         var cep=AsaasAgendamentos.Digitos(cadastro.Cep);
@@ -161,14 +256,31 @@ public sealed class PagamentosAgendamentoController : ControllerBase
         Asaas.ValidarCriptografia();
         var webhookUrl=Asaas.WebhookBase.TrimEnd('/')+"/api/pagamentos-agendamento/webhook-asaas/"+id;
         await using var conn=await OpenAsync();
+        if(!await RecebedorAutorizado(conn,id))return Forbid();
+        // Salva o cadastro completo e reserva a criação na mesma transação.
+        await using(var tx=await conn.BeginTransactionAsync())
+        {
+        await using(var lockCmd=new NpgsqlCommand("SELECT pg_advisory_xact_lock(8742,@id)",conn,tx))
+        {lockCmd.Parameters.AddWithValue("id",id);await lockCmd.ExecuteNonQueryAsync();}
         await using(var reservar=new NpgsqlCommand(@"INSERT INTO configuracoes_pagamento_asaas(usuario_fk,criando,ambiente)
             VALUES(@id,true,@ambiente) ON CONFLICT(usuario_fk) DO UPDATE SET criando=true,ambiente=EXCLUDED.ambiente
             WHERE configuracoes_pagamento_asaas.asaas_account_id IS NULL AND NOT configuracoes_pagamento_asaas.criando
-            RETURNING usuario_fk",conn))
+            RETURNING usuario_fk",conn,tx))
         {
             reservar.Parameters.AddWithValue("id",id);reservar.Parameters.AddWithValue("ambiente",Asaas.Ambiente);
             if(await reservar.ExecuteScalarAsync()==null)
                 return Conflict(new {erro="Conta já cadastrada ou criação pendente. Consulte a situação; não crie outra conta."});
+        }
+        await using(var salvar=new NpgsqlCommand(@"INSERT INTO dados_cadastrais_asaas(usuario_fk,ambiente,dados_cipher)
+            VALUES(@id,@ambiente,@dados) ON CONFLICT(usuario_fk,ambiente) DO UPDATE SET
+            dados_cipher=EXCLUDED.dados_cipher,atualizado_em=NOW()",conn,tx))
+        {
+            salvar.Parameters.AddWithValue("id",id);
+            salvar.Parameters.AddWithValue("ambiente",Asaas.Ambiente);
+            salvar.Parameters.AddWithValue("dados",Asaas.Cifrar(JsonSerializer.Serialize(cadastro),id,"cadastro"));
+            await salvar.ExecuteNonQueryAsync();
+        }
+        await tx.CommitAsync();
         }
         var payload=new Dictionary<string,object?> {
             ["name"]=cadastro.Nome.Trim(),["email"]=cadastro.Email.Trim(),["cpfCnpj"]=cpf,["mobilePhone"]=celular,
