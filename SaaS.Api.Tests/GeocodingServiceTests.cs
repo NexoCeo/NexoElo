@@ -59,7 +59,11 @@ public class GeocodingServiceTests
                 "country_code": "br",
                 "state": "Esp\u00edrito Santo",
                 "ISO3166-2-lvl4": "BR-ES",
-                "town": "S\u00e3o Gabriel da Palha"
+                "town": "S\u00e3o Gabriel da Palha",
+                "road": "Rua de teste",
+                "house_number": "42",
+                "suburb": "Bairro de teste",
+                "postcode": "29780-000"
               }
             }
             """;
@@ -85,6 +89,11 @@ public class GeocodingServiceTests
         Assert.Contains("Brasil", primeiro.Paises);
         Assert.Contains("Espirito Santo", primeiro.Estados);
         Assert.Contains("S\u00e3o Gabriel da Palha", primeiro.Cidades);
+        Assert.Equal("Rua de teste", primeiro.Logradouro);
+        Assert.Equal("42", primeiro.Numero);
+        Assert.Equal("Bairro de teste", primeiro.Bairro);
+        Assert.Equal("29780-000", primeiro.Cep);
+        Assert.Equal("BR", primeiro.CodigoPais);
         Assert.Same(primeiro, segundo);
         Assert.Equal(1, handler.RequestCount);
     }
@@ -168,6 +177,28 @@ public class GeocodingServiceTests
                 new CoordenadasModel { Latitude = -19, Longitude = -40 }));
 
         Assert.Contains("nao existe", error.Message);
+    }
+
+    [Fact]
+    public void CadastroAsaasCompletaEnderecoSemSobrescreverDadosConfirmados()
+    {
+        var dados = new PagamentosAgendamentoController.CadastroAsaas(
+            "Titular","teste@example.com","","","", "",0,
+            "Rua confirmada","","","","Complemento confirmado");
+        var endereco = new EnderecoGeocodificadoModel {
+            CodigoPais="BR", Logradouro="Outra rua", Cep="29780-000",
+            Bairro="Bairro de teste", Numero=null
+        };
+        var resultado=PagamentosAgendamentoController.CompletarEndereco(dados,endereco);
+        Assert.Equal("Rua confirmada",resultado.Rua);
+        Assert.Equal("29780000",resultado.Cep);
+        Assert.Equal("Bairro de teste",resultado.Bairro);
+        Assert.Equal("",resultado.Numero);
+        Assert.Equal("Complemento confirmado",resultado.Complemento);
+        Assert.Equal(dados,PagamentosAgendamentoController.CompletarEndereco(dados,null));
+        Assert.Equal(dados,PagamentosAgendamentoController.CompletarEndereco(dados,new EnderecoGeocodificadoModel {
+            CodigoPais="PT",Cep="12345678",Numero="9"
+        }));
     }
 
     private sealed class StubHttpMessageHandler : HttpMessageHandler

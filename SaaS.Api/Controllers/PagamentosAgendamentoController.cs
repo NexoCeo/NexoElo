@@ -3,6 +3,9 @@ using Microsoft.AspNetCore.Mvc;
 using Npgsql;
 using SaaS.Api.Security;
 using SaaS.Api.Services;
+using SaaS.Application.Interfaces.Services;
+using SaaS.Application.Exceptions;
+using SaaS.Domain.Models;
 using System.Text.Json;
 
 namespace SaaS.Api.Controllers;
@@ -142,42 +145,95 @@ public sealed class PagamentosAgendamentoController : ControllerBase
     [HttpGet("dados-cadastrais")]
     [Authorize(Roles="EMPRESA,AUTONOMO")]
     [ResponseCache(NoStore=true,Location=ResponseCacheLocation.None)]
-    public async Task<IActionResult> DadosCadastrais()
+    public async Task<IActionResult> DadosCadastrais([FromServices] IGeocodingService geocoding)
     {
         if(!User.TryGetUsuarioId(out var id)) return Unauthorized();
-        await using var conn=await OpenAsync();
-        if(!await RecebedorAutorizado(conn,id)) return Forbid();
+        CadastroAsaas? dados=null;
+        CoordenadasModel? coordenadas=null;
         try
         {
-            // O cadastro financeiro confirmado prevalece sobre o nome de exibição do perfil.
-            await using(var saved=new NpgsqlCommand(@"SELECT dados_cipher FROM dados_cadastrais_asaas
-                WHERE usuario_fk=@id AND ambiente=@ambiente",conn))
+            await using(var conn=await OpenAsync())
             {
-                saved.Parameters.AddWithValue("id",id);
-                saved.Parameters.AddWithValue("ambiente",Asaas.Ambiente);
-                if(await saved.ExecuteScalarAsync() is string cipher)
+                if(!await RecebedorAutorizado(conn,id)) return Forbid();
+                // O cadastro financeiro confirmado prevalece sobre o nome de exibição do perfil.
+                await using(var saved=new NpgsqlCommand(@"SELECT dados_cipher FROM dados_cadastrais_asaas
+                    WHERE usuario_fk=@id AND ambiente=@ambiente",conn))
                 {
-                    var dados=JsonSerializer.Deserialize<CadastroAsaas>(Asaas.Decifrar(cipher,id,"cadastro"));
-                    if(dados is null) throw new InvalidOperationException("Cadastro inválido.");
-                    return Ok(dados);
+                    saved.Parameters.AddWithValue("id",id);
+                    saved.Parameters.AddWithValue("ambiente",Asaas.Ambiente);
+                    if(await saved.ExecuteScalarAsync() is string cipher)
+                    {
+                        dados=JsonSerializer.Deserialize<CadastroAsaas>(Asaas.Decifrar(cipher,id,"cadastro"));
+                        if(dados is null) throw new InvalidOperationException("Cadastro inválido.");
+                    }
+                }
+                if(dados is null)
+                {
+                    await using var perfil=new NpgsqlCommand(@"SELECT U.NOME_USUARIO,U.EMAIL_USUARIO,U.TELEFONE_USUARIO,E.CNPJ_EMPRESA
+                        FROM USUARIOS U LEFT JOIN EMPRESAS E ON E.USUARIO_FK=U.ID_USUARIO
+                        WHERE U.ID_USUARIO=@id AND U.TIPO_USUARIO IN ('EMPRESA','AUTONOMO')",conn);
+                    perfil.Parameters.AddWithValue("id",id);
+                    await using var rd=await perfil.ExecuteReaderAsync();
+                    if(!await rd.ReadAsync())return NotFound();
+                    string Valor(int i)=>rd.IsDBNull(i)?"":rd.GetString(i);
+                    dados=new CadastroAsaas(Valor(0),Valor(1),Valor(3),"","",Valor(2),0,"","","","","");
+                }
+
+                if(EnderecoIncompleto(dados))
+                {
+                    // Usar exclusivamente as coordenadas do próprio titular, não da sessão ou do GPS atual.
+                    await using var local=new NpgsqlCommand(@"SELECT LATITUDE,LONGITUDE FROM LOCALIZACAO_USUARIOS
+                        WHERE USUARIO_FK=@id",conn);
+                    local.Parameters.AddWithValue("id",id);
+                    await using var rd=await local.ExecuteReaderAsync();
+                    if(await rd.ReadAsync()&&!rd.IsDBNull(0)&&!rd.IsDBNull(1))
+                        coordenadas=new CoordenadasModel {Latitude=rd.GetDecimal(0),Longitude=rd.GetDecimal(1)};
                 }
             }
-            await using var perfil=new NpgsqlCommand(@"SELECT U.NOME_USUARIO,U.EMAIL_USUARIO,U.TELEFONE_USUARIO,E.CNPJ_EMPRESA
-                FROM USUARIOS U LEFT JOIN EMPRESAS E ON E.USUARIO_FK=U.ID_USUARIO
-                WHERE U.ID_USUARIO=@id AND U.TIPO_USUARIO IN ('EMPRESA','AUTONOMO')",conn);
-            perfil.Parameters.AddWithValue("id",id);
-            await using var rd=await perfil.ExecuteReaderAsync();
-            if(!await rd.ReadAsync())return NotFound();
-            string Valor(int i)=>rd.IsDBNull(i)?"":rd.GetString(i);
-            // A localização existente contém coordenadas e cidade, não endereço postal.
-            // Não inferir CPF, tipo empresarial, endereço, data de nascimento ou renda.
-            return Ok(new CadastroAsaas(Valor(0),Valor(1),Valor(3),"","",Valor(2),0,"","","","",""));
+            // Não manter uma conexão do Neon aberta durante a consulta externa.
+            if(coordenadas is not null && coordenadas.Latitude is >= -90 and <= 90 &&
+                coordenadas.Longitude is >= -180 and <= 180 &&
+                (coordenadas.Latitude!=0 || coordenadas.Longitude!=0))
+            {
+                try
+                {
+                    var endereco=await geocoding.ObterEnderecoAsync(coordenadas,HttpContext.RequestAborted);
+                    dados=CompletarEndereco(dados,endereco);
+                }
+                catch(Exception ex) when(ex is GeocodingIndisponivelException or JsonException)
+                {
+                    // Manter o formulário disponível mesmo sem geocodificação.
+                    _logger.LogWarning("Endereço cadastral indisponível para o recebedor {Id}.",id);
+                }
+            }
+            return Ok(dados);
         }
         catch(Exception ex) when(ex is System.Security.Cryptography.CryptographicException or FormatException or JsonException or InvalidOperationException)
         {
             _logger.LogWarning("Não foi possível recuperar dados cadastrais Asaas do recebedor {Id}.",id);
             return StatusCode(503,new {erro="Não foi possível recuperar seus dados cadastrais. Consulte o suporte."});
         }
+    }
+
+    private static bool EnderecoIncompleto(CadastroAsaas dados) =>
+        string.IsNullOrWhiteSpace(dados.Cep)||string.IsNullOrWhiteSpace(dados.Rua)||
+        string.IsNullOrWhiteSpace(dados.Numero)||string.IsNullOrWhiteSpace(dados.Bairro);
+
+    [NonAction]
+    public static CadastroAsaas CompletarEndereco(CadastroAsaas dados,EnderecoGeocodificadoModel? endereco)
+    {
+        if(endereco is null || !string.Equals(endereco.CodigoPais,"BR",StringComparison.OrdinalIgnoreCase))return dados;
+        // Não substituir dados já preenchidos ou inventar endereço/número.
+        static string Preencher(string? atual,string? sugestao,int limite) =>
+            !string.IsNullOrWhiteSpace(atual)?atual:
+            !string.IsNullOrWhiteSpace(sugestao)&&sugestao.Trim().Length<=limite?sugestao.Trim():"";
+        var cep=AsaasAgendamentos.Digitos(endereco.Cep);
+        return dados with {
+            Cep=Preencher(dados.Cep,cep.Length==8?cep:null,16),
+            Rua=Preencher(dados.Rua,endereco.Logradouro,200),
+            Numero=Preencher(dados.Numero,endereco.Numero,32),
+            Bairro=Preencher(dados.Bairro,endereco.Bairro,120)
+        };
     }
 
     private static CadastroAsaas NormalizarCadastro(CadastroAsaas dados) => new(

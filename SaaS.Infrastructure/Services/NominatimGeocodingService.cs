@@ -178,8 +178,24 @@ namespace SaaS.Infrastructure.Services
             {
                 Paises = paises,
                 Estados = estados,
-                Cidades = cidades
+                Cidades = cidades,
+                CodigoPais = paisCodigo,
+                Cep = ObterTexto(address, "postcode"),
+                Logradouro = PrimeiroTexto(address, "road", "pedestrian", "residential", "living_street"),
+                Numero = ObterTexto(address, "house_number"),
+                Bairro = PrimeiroTexto(address, "suburb", "neighbourhood", "quarter", "city_district")
             };
+        }
+
+        private static string? PrimeiroTexto(JsonElement address, params string[] campos)
+        {
+            foreach (var campo in campos)
+            {
+                var texto = ObterTexto(address, campo);
+                if (!string.IsNullOrWhiteSpace(texto))
+                    return texto.Trim();
+            }
+            return null;
         }
 
         private static List<string> NovosCandidatos(string? value)
