@@ -1,25 +1,33 @@
 namespace SaaS.Domain.Rules;
 
-// Mapeia IDs confiáveis da Stripe. As chaves legadas são apenas para leitura.
+// Identificadores públicos dos planos e reconhecimento de preços históricos.
 public static class PlanoAssinaturaCatalogo
 {
-    private static readonly (string Atual, string Legado)[] Planos =
+    private static readonly (string Atual, string? ChaveAntiga)[] Planos =
     [
-        ("ESSENCIAL", "BASICO"),
-        ("PROFISSIONAL", "INTERMEDIARIO"),
-        ("PREMIUM", "AVANCADO")
+        ("ESSENCIAL", "Stripe:Prices:BASICO"),
+        ("INTERMEDIARIO", null),
+        ("PREMIUM", "Stripe:Prices:AVANCADO")
     ];
+
+    public static string? Normalizar(string? plano) => plano?.Trim().ToUpperInvariant() switch
+    {
+        "BASICO" => "ESSENCIAL",
+        "AVANCADO" => "PREMIUM",
+        "INTERMEDIÁRIO" => "INTERMEDIARIO",
+        var atual => atual
+    };
 
     public static string? ResolverPreco(string? priceId, Func<string, string?> configuracao)
     {
         if (string.IsNullOrWhiteSpace(priceId)) return null;
         string? encontrado = null;
-        foreach (var (atual, legado) in Planos)
+        foreach (var (atual, chaveAntiga) in Planos)
         {
             if (!string.Equals(configuracao($"Stripe:Prices:{atual}"), priceId, StringComparison.Ordinal)
-                && !string.Equals(configuracao($"Stripe:Prices:{legado}"), priceId, StringComparison.Ordinal))
+                && !string.Equals(configuracao($"Stripe:LegacyPrices:{atual}"), priceId, StringComparison.Ordinal)
+                && !(chaveAntiga != null && string.Equals(configuracao(chaveAntiga), priceId, StringComparison.Ordinal)))
                 continue;
-            // Uma configuração ambígua não deve conceder um plano incorreto.
             if (encontrado != null) return null;
             encontrado = atual;
         }

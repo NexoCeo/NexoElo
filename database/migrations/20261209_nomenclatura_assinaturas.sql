@@ -3,13 +3,15 @@
 BEGIN;
 ALTER TABLE public.assinaturas
     ADD COLUMN IF NOT EXISTS plano_assinatura VARCHAR(20);
+ALTER TABLE public.assinaturas
+    DROP CONSTRAINT IF EXISTS ck_assinaturas_plano_nomenclatura;
 UPDATE public.assinaturas
 SET plano_assinatura = CASE plano_assinatura
     WHEN 'BASICO' THEN 'ESSENCIAL'
-    WHEN 'INTERMEDIARIO' THEN 'PROFISSIONAL'
+    WHEN 'PROFISSIONAL' THEN 'INTERMEDIARIO'
     WHEN 'AVANCADO' THEN 'PREMIUM'
     ELSE plano_assinatura END
-WHERE plano_assinatura IN ('BASICO','INTERMEDIARIO','AVANCADO');
+WHERE plano_assinatura IN ('BASICO','PROFISSIONAL','AVANCADO');
 DO $$
 BEGIN
     IF NOT EXISTS (
@@ -18,7 +20,7 @@ BEGIN
           AND conname = 'ck_assinaturas_plano_nomenclatura'
     ) THEN
         ALTER TABLE public.assinaturas ADD CONSTRAINT ck_assinaturas_plano_nomenclatura
-            CHECK (plano_assinatura IN ('ESSENCIAL','PROFISSIONAL','PREMIUM'));
+            CHECK (plano_assinatura IN ('ESSENCIAL','INTERMEDIARIO','PREMIUM'));
     END IF;
 END $$;
 COMMIT;
@@ -28,10 +30,10 @@ COMMIT;
 -- Revise os IDs antes de executar; nunca altere STRIPE_PRICE_ID para renomear.
 -- WITH mapeamento(price_id, plano) AS (
 --     VALUES ('price_SUBSTITUIR_ESSENCIAL', 'ESSENCIAL'),
---            ('price_SUBSTITUIR_PROFISSIONAL', 'PROFISSIONAL'),
+--            ('price_SUBSTITUIR_INTERMEDIARIO', 'INTERMEDIARIO'),
 --            ('price_SUBSTITUIR_PREMIUM', 'PREMIUM'),
 --            ('price_SUBSTITUIR_BASICO_LEGADO', 'ESSENCIAL'),
---            ('price_SUBSTITUIR_INTERMEDIARIO_LEGADO', 'PROFISSIONAL'),
+--            ('price_SUBSTITUIR_INTERMEDIARIO_LEGADO', 'INTERMEDIARIO'),
 --            ('price_SUBSTITUIR_AVANCADO_LEGADO', 'PREMIUM')
 -- ), validos AS (
 --     SELECT price_id, min(plano) AS plano FROM mapeamento

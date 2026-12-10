@@ -2,6 +2,7 @@
 using SaaS.Application.Interfaces.Services;
 using SaaS.Domain.Models;
 using SaaS.Domain.Enums;
+using SaaS.Domain.Rules;
 using SaaS.Application.Interfaces.Repositories;
 using Stripe;
 
@@ -26,9 +27,9 @@ namespace SaaS.Infrastructure.Services
             if (model.UsuarioId <= 0)
                 throw new ArgumentException("UsuarioId inválido.");
 
-            var plano = model.Plano?.Trim().ToUpperInvariant();
-            if (plano is not ("ESSENCIAL" or "PROFISSIONAL" or "PREMIUM"))
-                throw new ArgumentException("Selecione um plano valido: ESSENCIAL, PROFISSIONAL ou PREMIUM.");
+            var plano = PlanoAssinaturaCatalogo.Normalizar(model.Plano);
+            if (plano is not ("ESSENCIAL" or "INTERMEDIARIO" or "PREMIUM"))
+                throw new ArgumentException("Selecione um plano valido: ESSENCIAL, INTERMEDIARIO ou PREMIUM.");
             var priceId = ObterConfiguracao($"Stripe:Prices:{plano}", "Preco Stripe do plano nao configurado.");
             var successUrl = ObterConfiguracao("Stripe:SuccessUrl", "SuccessUrl da Stripe não configurada.");
             var cancelUrl = ObterConfiguracao("Stripe:CancelUrl", "CancelUrl da Stripe não configurada.");
@@ -132,8 +133,8 @@ namespace SaaS.Infrastructure.Services
             if (usuarioId <= 0)
                 throw new ArgumentException("Usuario invalido.");
 
-            var planoNormalizado = plano?.Trim().ToUpperInvariant();
-            if (planoNormalizado is not ("ESSENCIAL" or "PROFISSIONAL" or "PREMIUM"))
+            var planoNormalizado = PlanoAssinaturaCatalogo.Normalizar(plano);
+            if (planoNormalizado is not ("ESSENCIAL" or "INTERMEDIARIO" or "PREMIUM"))
                 throw new ArgumentException("Plano invalido.");
 
             var precoDestino = ObterConfiguracao($"Stripe:Prices:{planoNormalizado}",

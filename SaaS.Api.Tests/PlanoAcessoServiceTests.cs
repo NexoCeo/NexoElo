@@ -17,10 +17,10 @@ public class PlanoAcessoServiceTests
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Stripe:Prices:ESSENCIAL"] = "price_basic",
-            ["Stripe:Prices:PROFISSIONAL"] = "price_mid",
+            ["Stripe:Prices:INTERMEDIARIO"] = "price_mid",
             ["Stripe:Prices:PREMIUM"] = "price_advanced",
             ["Stripe:Prices:BASICO"] = "price_legacy_basic",
-            ["Stripe:Prices:INTERMEDIARIO"] = "price_legacy_mid",
+            ["Stripe:LegacyPrices:INTERMEDIARIO"] = "price_legacy_mid",
             ["Stripe:Prices:AVANCADO"] = "price_legacy_advanced"
         }).Build();
         return new PlanoAcessoService(repo.Object, config);
@@ -54,10 +54,10 @@ public class PlanoAcessoServiceTests
 
     [Theory]
     [InlineData("price_basic", "ESSENCIAL", 4, 2, false)]
-    [InlineData("price_mid", "PROFISSIONAL", 8, 4, true)]
+    [InlineData("price_mid", "INTERMEDIARIO", 8, 4, true)]
     [InlineData("price_advanced", "PREMIUM", int.MaxValue, int.MaxValue, true)]
     [InlineData("price_legacy_basic", "ESSENCIAL", 4, 2, false)]
-    [InlineData("price_legacy_mid", "PROFISSIONAL", 8, 4, true)]
+    [InlineData("price_legacy_mid", "INTERMEDIARIO", 8, 4, true)]
     [InlineData("price_legacy_advanced", "PREMIUM", int.MaxValue, int.MaxValue, true)]
     public async Task AssinaturaPagaDefineLimites(string price, string plano, int servicos, int profissionais, bool relatorios)
     {

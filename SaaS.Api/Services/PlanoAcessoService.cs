@@ -30,9 +30,9 @@ public sealed class PlanoAcessoService
         var planoPago = pago ? ResolverPlano(registro.StripePriceId) : "SEM_PLANO";
         if (pago && planoPago != "SEM_PLANO")
             return new PlanoAcesso(
-                planoPago, true, planoPago is "PROFISSIONAL" or "PREMIUM",
-                planoPago switch { "ESSENCIAL" => 4, "PROFISSIONAL" => 8, _ => int.MaxValue },
-                planoPago switch { "ESSENCIAL" => 2, "PROFISSIONAL" => 4, _ => int.MaxValue },
+                planoPago, true, planoPago is "INTERMEDIARIO" or "PREMIUM",
+                planoPago switch { "ESSENCIAL" => 4, "INTERMEDIARIO" => 8, _ => int.MaxValue },
+                planoPago switch { "ESSENCIAL" => 2, "INTERMEDIARIO" => 4, _ => int.MaxValue },
                 registro.DataFimAssinatura, registro.Status.ToString());
 
         // O teste comeca no cadastro e nao exige checkout. Uma assinatura Stripe
@@ -109,8 +109,8 @@ public sealed class PlanoAcessoService
         List<int>? servicos, List<int>? profissionais)
     {
         await VerificarPersistenciaAsync();
-        var limiteS = plano switch { "ESSENCIAL" => 4, "PROFISSIONAL" => 8, _ => int.MaxValue };
-        var limiteP = plano switch { "ESSENCIAL" => 2, "PROFISSIONAL" => 4, _ => int.MaxValue };
+        var limiteS = plano switch { "ESSENCIAL" => 4, "INTERMEDIARIO" => 8, _ => int.MaxValue };
+        var limiteP = plano switch { "ESSENCIAL" => 2, "INTERMEDIARIO" => 4, _ => int.MaxValue };
         var itens = await ListarRecursosAsync(usuarioId, empresa);
         Validar(itens.Where(x=>x.Tipo=="SERVICO").Select(x=>x.Id).ToList(),servicos,limiteS,"servicos");
         Validar(itens.Where(x=>x.Tipo=="PROFISSIONAL").Select(x=>x.Id).ToList(),profissionais,limiteP,"profissionais");
@@ -133,8 +133,8 @@ public sealed class PlanoAcessoService
         List<int>? servicos, List<int>? profissionais)
     {
         var itens = await ListarRecursosAsync(usuarioId,empresa);
-        var limiteS = plano switch { "ESSENCIAL" => 4, "PROFISSIONAL" => 8, _ => int.MaxValue };
-        var limiteP = plano switch { "ESSENCIAL" => 2, "PROFISSIONAL" => 4, _ => int.MaxValue };
+        var limiteS = plano switch { "ESSENCIAL" => 4, "INTERMEDIARIO" => 8, _ => int.MaxValue };
+        var limiteP = plano switch { "ESSENCIAL" => 2, "INTERMEDIARIO" => 4, _ => int.MaxValue };
         await using var conn = new NpgsqlConnection(_config.GetConnectionString("DefaultConnection"));
         await conn.OpenAsync();
         await using var tx = await conn.BeginTransactionAsync();
