@@ -24,6 +24,7 @@ public sealed class AssinaturaOperacionalMiddleware
             !request.Path.StartsWithSegments("/api/Assinatura", StringComparison.OrdinalIgnoreCase) &&
             !request.Path.StartsWithSegments("/api/Auth", StringComparison.OrdinalIgnoreCase) &&
             !request.Path.StartsWithSegments("/api/ForgotPassword", StringComparison.OrdinalIgnoreCase) &&
+            !request.Path.StartsWithSegments("/api/RecuperacaoSenha", StringComparison.OrdinalIgnoreCase) &&
             context.User.TryGetUsuarioId(out var usuarioId))
         {
             var acesso = await planos.ConsultarAsync(usuarioId);

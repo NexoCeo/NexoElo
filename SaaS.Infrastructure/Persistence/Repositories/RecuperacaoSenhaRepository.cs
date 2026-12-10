@@ -85,7 +85,10 @@ public class RecuperacaoSenhaRepository : IRecuperacaoSenhaRepository
                 TOKEN_RESET_HASH = @TokenHash,
                 TOKEN_RESET_EXPIRACAO = @DataExpiracao
             WHERE ID_RECUPERACAO = @Id
-              AND USADO = FALSE", connection);
+              AND USADO = FALSE
+              AND CODIGO_VALIDADO = FALSE
+              AND TENTATIVAS < 5
+              AND DATA_EXPIRACAO > CURRENT_TIMESTAMP", connection);
         command.Parameters.AddWithValue("@TokenHash", tokenHash);
         command.Parameters.AddWithValue("@DataExpiracao", dataExpiracao);
         command.Parameters.AddWithValue("@Id", recuperacaoId);

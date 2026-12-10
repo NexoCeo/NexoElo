@@ -73,7 +73,7 @@ namespace SaaS.Infrastructure.Persistence.Repositories
             command.CommandText = @"
                 SELECT ID_USUARIO, EMAIL_USUARIO, NOME_USUARIO 
                 FROM USUARIOS 
-                WHERE EMAIL_USUARIO ILIKE @Email";
+                WHERE LOWER(EMAIL_USUARIO) = LOWER(@Email)";
 
             command.Parameters.AddWithValue("Email", email);
 
