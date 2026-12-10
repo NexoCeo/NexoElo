@@ -79,7 +79,6 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
 builder.Services.AddSignalR();
 builder.Services.AddScoped<PlanoAcessoService>();
 builder.Services.AddScoped<WhatsAppStore>();
-builder.Services.AddScoped<WhatsAppRecoveryService>();
 builder.Services.AddHostedService<ExpiracaoAgendamentosService>();
 builder.Services.AddHttpClient();
 builder.Services.AddHttpClient("ZohoMail")
