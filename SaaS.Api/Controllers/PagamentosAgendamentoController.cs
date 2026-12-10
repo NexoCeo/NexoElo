@@ -192,21 +192,47 @@ public sealed class PagamentosAgendamentoController : ControllerBase
 
     [HttpPut("minha-configuracao")]
     [Authorize(Roles="EMPRESA,AUTONOMO")]
+    [ResponseCache(NoStore=true,Location=ResponseCacheLocation.None)]
     public async Task<IActionResult> SalvarConfiguracao([FromBody] ModoPagamentoRequest request)
     {
         if(!User.TryGetUsuarioId(out var id)) return Unauthorized();
         var modo=request.Modalidade?.Trim().ToUpperInvariant();
         if(modo is not ("PRESENCIAL" or "ONLINE" or "AMBOS")) return BadRequest(new {erro="Modalidade inválida."});
-        await using var conn=await OpenAsync();
-        if(modo!="PRESENCIAL")
+        Conta conta;
+        await using(var conn=await OpenAsync())
         {
-            var (apta,diagnostico)=await ConsultarConta(await LerConfig(conn,id),id);
-            if(!apta)return Conflict(new {erro=diagnostico?.Mensagem??"Conclua a aprovação da conta Asaas antes de aceitar pagamentos online.",diagnostico});
+            if(!await RecebedorAutorizado(conn,id))return Forbid();
+            conta=await LerConfig(conn,id);
         }
+        // Uma única consulta ao Asaas; falha na aprovação não impede optar pelo presencial.
+        var (apta,diagnostico)=await ConsultarConta(conta,id);
+        if(modo!="PRESENCIAL" && !apta)
+            return Conflict(new {erro=diagnostico?.Mensagem??"Conclua a aprovação da conta Asaas antes de aceitar pagamentos online.",diagnostico});
+
+        await using var persistencia=await OpenAsync();
         await using var cmd=new NpgsqlCommand(@"INSERT INTO configuracoes_pagamento_asaas(usuario_fk,modalidade)
-            VALUES(@id,@modo) ON CONFLICT(usuario_fk) DO UPDATE SET modalidade=EXCLUDED.modalidade,atualizado_em=NOW()",conn);
+            VALUES(@id,@modo) ON CONFLICT(usuario_fk) DO UPDATE SET modalidade=EXCLUDED.modalidade,atualizado_em=NOW()
+            RETURNING modalidade,asaas_account_id,asaas_key_cipher,ambiente",persistencia);
         cmd.Parameters.AddWithValue("id",id);cmd.Parameters.AddWithValue("modo",modo!);
-        await cmd.ExecuteNonQueryAsync();return NoContent();
+        string modalidadeSalva;
+        string? contaSalva;
+        bool mesmaConta;
+        await using(var rd=await cmd.ExecuteReaderAsync())
+        {
+            if(!await rd.ReadAsync())return StatusCode(503,new {erro="Não foi possível confirmar a modalidade salva."});
+            modalidadeSalva=rd.GetString(0);
+            contaSalva=rd.IsDBNull(1)?null:rd.GetString(1);
+            mesmaConta=conta.Id==contaSalva && conta.Chave==(rd.IsDBNull(2)?null:rd.GetString(2))
+                && conta.Ambiente==(rd.IsDBNull(3)?null:rd.GetString(3));
+        }
+        // Nunca atribuir a aprovação de uma credencial anterior a outra conta.
+        if(!mesmaConta)
+        {
+            apta=false;
+            diagnostico=new("CONTA_ALTERADA","A conta recebedora mudou durante o salvamento. Atualize a situação cadastral.");
+        }
+        return Ok(new ConfiguracaoPagamentoResponse(modalidadeSalva,apta && modalidadeSalva is "ONLINE" or "AMBOS",
+            apta,contaSalva,TarifaPercentualBps(),TarifaFixaCentavos(),TarifaPixCentavos(),diagnostico));
     }
 
     // Somente o titular autenticado consulta os próprios dados. Nunca usar ID recebido do navegador.
