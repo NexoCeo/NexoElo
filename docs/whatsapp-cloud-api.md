@@ -37,3 +37,7 @@ $rng.Dispose()
 - Revogar o token na Meta e excluir o vínculo remoto exige fluxo separado; hoje desconectar remove apenas a conexão armazenada no NexoElo.
 - Antes de produção: testes reais com WABA e número autorizados, regras de consentimento, tratamento de duplicidade de signup e revalidação de tokens.
 - Implementações e migration não passaram por build/integration tests neste ambiente.
+
+## Franquia mensal de tokens
+
+Aplicar também `database/migrations/20261210_whatsapp_tokens.sql`. Intermediário ativo: 1.000 tokens; Premium ativo: 2.200. Essencial, teste gratuito e assinatura inativa: zero. Apenas EMPRESA/AUTONOMO autenticados acessam o módulo; pagamentos continuam independentes. O saldo é calculado no servidor a partir da assinatura vigente e do livro de consumo por titular e mês civil (America/Sao_Paulo). Não acumula entre meses; troca de plano no mesmo mês não apaga consumo. Desconectar a conta também não apaga consumo. O livro ainda não recebe lançamentos: disparos seguem desabilitados até definir o custo em tokens por categoria, faturamento Meta e implementar o worker com reserva atômica/idempotência. Não há equivalência presumida entre tokens e mensagens ou cobertura de tarifas Meta.

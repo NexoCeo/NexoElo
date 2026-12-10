@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Npgsql;
+using SaaS.Domain.Rules;
 
 namespace SaaS.Api.Services;
 
@@ -45,16 +46,27 @@ ON CONFLICT(usuario_id) DO UPDATE SET
         cmd.Parameters.AddWithValue("nome",(object?)displayName ?? DBNull.Value);
         await cmd.ExecuteNonQueryAsync();
     }
-    public async Task<object> Status(int userId)
+    public async Task<object> Status(int userId,int limite,bool integracaoDisponivel)
     {
         await using var db=Connection(); await db.OpenAsync();
+        var competencia=WhatsAppPlano.Competencia(DateTimeOffset.UtcNow);
+        long usados;
+        await using(var consumo=new NpgsqlCommand(@"SELECT COALESCE(SUM(tokens),0)::bigint FROM whatsapp_consumo_tokens
+            WHERE usuario_id=@id AND competencia=@mes",db))
+        {
+            consumo.Parameters.AddWithValue("id",userId);
+            consumo.Parameters.AddWithValue("mes",competencia);
+            usados=Convert.ToInt64(await consumo.ExecuteScalarAsync());
+        }
+        var tokens=new {limite,usados,disponiveis=Math.Max(0L,limite-usados),
+            competencia=competencia.ToString("yyyy-MM"),renovaEm=competencia.AddMonths(1).ToString("yyyy-MM-dd")};
         await using var cmd=new NpgsqlCommand(@"SELECT numero,nome_exibicao,status,confirmacoes,lembretes,promocoes,horas_antecedencia,limite_mensal_reais FROM whatsapp_conexoes WHERE usuario_id=@id",db);
         cmd.Parameters.AddWithValue("id",userId);
         await using var rd=await cmd.ExecuteReaderAsync();
-        if (!await rd.ReadAsync()) return new {conectado=false,status="NAO_CONFIGURADO",faturamento="META_DIRETO",confirmacoes=false,lembretes=false,promocoes=false,consumoMes=0,mensagensEnviadas=0,mensagensEntregues=0,mensagensFalhas=0,integracaoDisponivel=true};
+        if (!await rd.ReadAsync()) return new {conectado=false,status="NAO_CONFIGURADO",faturamento="META_DIRETO",confirmacoes=false,lembretes=false,promocoes=false,consumoMes=0,mensagensEnviadas=0,mensagensEntregues=0,mensagensFalhas=0,integracaoDisponivel,tokens,enviosDisponiveis=false};
         return new {conectado=rd.GetString(2)=="CONECTADO",numero=rd.IsDBNull(0)?null:rd.GetString(0),nomeExibicao=rd.IsDBNull(1)?null:rd.GetString(1),status=rd.GetString(2),faturamento="META_DIRETO",
           confirmacoes=rd.GetBoolean(3),lembretes=rd.GetBoolean(4),promocoes=rd.GetBoolean(5),horasAntecedencia=rd.GetInt32(6),limiteMensalReais=rd.GetDecimal(7),
-          consumoMes=0,mensagensEnviadas=0,mensagensEntregues=0,mensagensFalhas=0,integracaoDisponivel=true};
+          consumoMes=0,mensagensEnviadas=0,mensagensEntregues=0,mensagensFalhas=0,integracaoDisponivel,tokens,enviosDisponiveis=false};
     }
     public async Task UpdatePreferences(int id,bool confirmations,bool reminders,bool marketing,int hours,decimal limit)
     {

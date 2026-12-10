@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using SaaS.Api.Security;
 using SaaS.Api.Services;
+using SaaS.Domain.Rules;
 
 namespace SaaS.Api.Controllers;
 
@@ -23,20 +24,21 @@ public sealed class WhatsappBusinessController : ControllerBase
     public WhatsappBusinessController(PlanoAcessoService planos,WhatsAppStore store,IConfiguration config,IHttpClientFactory http)
     { _planos=planos;_store=store;_config=config;_http=http; }
 
-    private async Task<int?> Owner()
+    private async Task<(int Id,int Limite)?> AcessoWhatsApp()
     {
-        if(!User.TryGetUsuarioId(out var id)) return null;
+        if(!User.TryGetUsuarioId(out var id) || !(User.IsInRole("EMPRESA") || User.IsInRole("AUTONOMO")))return null;
         var access=await _planos.ConsultarAsync(id);
-        return access.AcessoAtivo && access.Plano=="PREMIUM" ? id : null;
+        var limite=WhatsAppPlano.LimiteMensal(access.Plano,access.AcessoAtivo);
+        return limite>0?(id,limite):null;
     }
-    private IActionResult Denied()=>StatusCode(403,new {erro="Recurso exclusivo do plano Premium ativo."});
+    private async Task<int?> Owner()=>(await AcessoWhatsApp())?.Id;
+    private IActionResult Denied()=>StatusCode(403,new {erro="WhatsApp Business disponível nos planos Intermediário e Premium ativos."});
 
     [HttpGet("status")]
     public async Task<IActionResult> Status()
     {
-        var id=await Owner(); if(id is null)return Denied();
-        if(!Ready())return Ok(new {conectado=false,status="NAO_CONFIGURADO",integracaoDisponivel=false,confirmacoes=false,lembretes=false,promocoes=false,consumoMes=0,mensagensEnviadas=0,mensagensEntregues=0,mensagensFalhas=0});
-        return Ok(await _store.Status(id.Value));
+        var acesso=await AcessoWhatsApp(); if(acesso is null)return Denied();
+        return Ok(await _store.Status(acesso.Value.Id,acesso.Value.Limite,Ready()));
     }
 
     private bool Ready()=>!string.IsNullOrWhiteSpace(_config["WhatsApp:AppId"])
