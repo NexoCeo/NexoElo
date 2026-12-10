@@ -248,6 +248,41 @@ namespace SaaS.Infrastructure.Services
             return CriarCancelamentoResponse(subscription);
         }
 
+        // Recuperação de uma compra já confirmada, sem criar checkout ou cobrar novamente.
+        public async Task<bool> RecuperarAssinaturaUsuarioAsync(int usuarioId)
+        {
+            var usuario = await _assinaturaRepository.ObterAssinaturaUsuario(usuarioId)
+                ?? throw new KeyNotFoundException("Usuario nao encontrado.");
+            if (string.IsNullOrWhiteSpace(usuario.StripeCustomerId))
+                return false;
+
+            if ((usuario.Status is StatusAssinatura.ATIVA or StatusAssinatura.CANCELAMENTO_PENDENTE)
+                && !string.IsNullOrWhiteSpace(usuario.StripeSubscriptionId)
+                && PlanoAssinaturaCatalogo.ResolverPreco(usuario.StripePriceId, chave => _configuration[chave]) != null
+                && (!usuario.DataFimAssinatura.HasValue || usuario.DataFimAssinatura.Value > DateTime.UtcNow))
+                return false;
+
+            var service = new SubscriptionService(Client);
+            var assinaturas = await service.ListAsync(new SubscriptionListOptions
+            {
+                Customer = usuario.StripeCustomerId,
+                Status = "active",
+                Limit = 100
+            });
+            if (assinaturas.HasMore || assinaturas.Data.Count != 1)
+                return false;
+
+            var options = new SubscriptionGetOptions();
+            options.AddExpand("latest_invoice");
+            var assinatura = await service.GetAsync(assinaturas.Data[0].Id, options);
+            if (!StripeAssinaturaRecuperacao.PodeRecuperar(assinatura, usuario, chave => _configuration[chave], DateTime.UtcNow))
+                return false;
+
+            return await _assinaturaRepository.AtualizarAssinaturaStripe(
+                usuario.UsuarioId, MapearStatus(assinatura), assinatura.CustomerId, assinatura.Id,
+                ObterPriceId(assinatura), ObterDataFim(assinatura));
+        }
+
         public async Task ProcessarWebhook(string json, string stripeSignature)
         {
             var endpointSecret = _configuration["Stripe:WebhookSecret"];

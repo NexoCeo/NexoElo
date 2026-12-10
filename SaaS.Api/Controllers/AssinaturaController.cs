@@ -5,6 +5,7 @@ using SaaS.Application.Interfaces.Repositories;
 using SaaS.Application.Interfaces.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using SaaS.Api.Security;
 using SaaS.Api.Services;
 using Stripe;
@@ -72,6 +73,34 @@ namespace SaaS.Api.Controllers
                 ServicosCadastrados = servicos,
                 ProfissionaisVinculados = profissionais
             });
+        }
+
+        [HttpPost("sincronizar")]
+        [Authorize(Roles = "EMPRESA,AUTONOMO")]
+        [EnableRateLimiting("subscription-sync")]
+        public async Task<IActionResult> SincronizarMinhaAssinatura()
+        {
+            if (!User.TryGetUsuarioId(out var id)) return Unauthorized();
+            try
+            {
+                var recuperada = await _stripePaymentService.RecuperarAssinaturaUsuarioAsync(id);
+                if (recuperada)
+                    _logger.LogInformation("Assinatura Stripe recuperada para UsuarioId={UsuarioId}", id);
+                return await MinhaAssinatura();
+            }
+            catch (KeyNotFoundException)
+            {
+                return NotFound(new { Erro = "Usuario nao encontrado." });
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Falha ao recuperar assinatura Stripe. UsuarioId={UsuarioId}", id);
+                return StatusCode(StatusCodes.Status503ServiceUnavailable, new
+                {
+                    Erro = "Nao foi possivel confirmar a assinatura agora. Nao realize outro pagamento.",
+                    Codigo = "STRIPE_SINCRONIZACAO"
+                });
+            }
         }
 
         [HttpPost("checkout")]
