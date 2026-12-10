@@ -2,10 +2,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Npgsql;
 using SaaS.Api.Security;
-using Stripe;
-using Stripe.Checkout;
-using System.Net.Http.Headers;
-using System.Text;
+using SaaS.Api.Services;
 using System.Text.Json;
 
 namespace SaaS.Api.Controllers;
@@ -18,7 +15,7 @@ public sealed class PagamentosAgendamentoController : ControllerBase
     private readonly IConfiguration _config;
     private readonly ILogger<PagamentosAgendamentoController> _logger;
     private readonly string _connectionString;
-    private StripeClient StripeClient => new(Required("Stripe:SecretKey"));
+    private AsaasAgendamentos Asaas => new(_config);
 
     public PagamentosAgendamentoController(IConfiguration config, ILogger<PagamentosAgendamentoController> logger)
     {
@@ -30,10 +27,10 @@ public sealed class PagamentosAgendamentoController : ControllerBase
 
     public sealed record ModoPagamentoRequest(string Modalidade);
     public sealed record ConfiguracaoPagamentoResponse(string Modalidade, bool OnlineDisponivel,
-        bool ContaConectada, string? ContaStripe = null,
-        int TarifaCartaoBps = 399, long TarifaCartaoFixaCentavos = 39);
+        bool ContaConectada, string? ContaAsaas = null,
+        int TarifaCartaoBps = 299, long TarifaCartaoFixaCentavos = 49, long TarifaPixCentavos = 199);
     private sealed record Cobranca(int AgendamentoId, int RecebedorId, int ClienteId, decimal Valor,
-        string StatusAgendamento, string Modalidade, string? ContaStripe);
+        string StatusAgendamento, string Modalidade, string? ContaAsaas);
 
     private string FrontendBaseUrl()
     {
@@ -74,43 +71,33 @@ public sealed class PagamentosAgendamentoController : ControllerBase
         return (bool)(await cmd.ExecuteScalarAsync() ?? false);
     }
 
-    private async Task<(string Modalidade, string? Conta)> LerConfig(NpgsqlConnection conn, int recebedorId)
+    private sealed record Conta(string Modalidade, string? Id, string? Chave, string? Ambiente, bool Criando, DateTime? CriadaEm);
+    public sealed record CadastroAsaas(string Nome, string Email, string CpfCnpj, string? Nascimento,
+        string? TipoEmpresa, string Celular, decimal RendaMensal, string Rua, string Numero, string Bairro, string Cep, string? Complemento);
+    public sealed record CheckoutRequest(string? Meio);
+
+    private async Task<Conta> LerConfig(NpgsqlConnection conn, int id)
     {
-        await using var cmd = new NpgsqlCommand(@"
-            SELECT MODALIDADE, STRIPE_CONNECTED_ACCOUNT_ID
-              FROM CONFIGURACOES_PAGAMENTO WHERE USUARIO_FK=@id",conn);
-        cmd.Parameters.AddWithValue("id", recebedorId);
-        await using var rd = await cmd.ExecuteReaderAsync();
-        if (!await rd.ReadAsync()) return ("PRESENCIAL", null);
-        return (rd.GetString(0), rd.IsDBNull(1) ? null : rd.GetString(1));
+        await using var cmd = new NpgsqlCommand(@"SELECT modalidade, asaas_account_id, asaas_key_cipher,
+            ambiente, criando, criada_em FROM configuracoes_pagamento_asaas WHERE usuario_fk=@id",conn);
+        cmd.Parameters.AddWithValue("id",id);
+        await using var rd=await cmd.ExecuteReaderAsync();
+        if(!await rd.ReadAsync()) return new("PRESENCIAL",null,null,null,false,null);
+        return new(rd.GetString(0),rd.IsDBNull(1)?null:rd.GetString(1),rd.IsDBNull(2)?null:rd.GetString(2),
+            rd.IsDBNull(3)?null:rd.GetString(3),rd.GetBoolean(4),rd.IsDBNull(5)?null:rd.GetDateTime(5));
     }
 
-    private async Task<bool> ContaApta(string? accountId)
+    private async Task<bool> ContaApta(Conta conta, int id)
     {
-        if (string.IsNullOrWhiteSpace(accountId)) return false;
+        if (!Asaas.Habilitado || conta.Id is null || conta.Chave is null || conta.Ambiente != Asaas.Ambiente) return false;
         try
         {
-            // Accounts v2: validar a capability merchant, não os indicadores legados Accounts v1.
-            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
-            client.DefaultRequestHeaders.Authorization =
-                new AuthenticationHeaderValue("Bearer", Required("Stripe:SecretKey"));
-            client.DefaultRequestHeaders.Add("Stripe-Version", "2026-10-28.endive");
-            var path = "https://api.stripe.com/v2/core/accounts/" + Uri.EscapeDataString(accountId)
-                + "?include%5B0%5D=configuration.merchant";
-            using var response = await client.GetAsync(path);
-            if (!response.IsSuccessStatusCode) return false;
-            using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-            return doc.RootElement.TryGetProperty("configuration", out var configuration)
-                && configuration.TryGetProperty("merchant", out var merchant)
-                && merchant.ValueKind == JsonValueKind.Object
-                && merchant.TryGetProperty("capabilities", out var capabilities)
-                && capabilities.TryGetProperty("card_payments", out var card)
-                && card.TryGetProperty("status", out var status)
-                && status.GetString() == "active";
+            var status=await Asaas.Chamar(HttpMethod.Get,"myAccount/status",Asaas.Decifrar(conta.Chave,id));
+            return AsaasAgendamentos.Texto(status,"general")=="APPROVED";
         }
-        catch (Exception ex) when (ex is HttpRequestException or JsonException or TaskCanceledException)
+        catch (Exception ex) when (ex is AsaasFalha or HttpRequestException or TaskCanceledException or InvalidOperationException or System.Security.Cryptography.CryptographicException)
         {
-            _logger.LogWarning(ex, "Não foi possível verificar as capabilities Stripe Connect.");
+            _logger.LogWarning("Não foi possível verificar a habilitação Asaas do recebedor {Id}.",id);
             return false;
         }
     }
@@ -119,243 +106,137 @@ public sealed class PagamentosAgendamentoController : ControllerBase
     [AllowAnonymous]
     public async Task<IActionResult> ConfiguracaoPublica(int recebedorId)
     {
-        await using var conn = await OpenAsync();
-        if (!await RecebedorAutorizado(conn, recebedorId)) return NotFound();
-        var (modalidade, conta) = await LerConfig(conn, recebedorId);
-        var online = (modalidade is "ONLINE" or "AMBOS") && await ContaApta(conta);
-        return Ok(new ConfiguracaoPagamentoResponse(modalidade, online, online, null, TarifaPercentualBps(), TarifaFixaCentavos()));
+        await using var conn=await OpenAsync();
+        if(!await RecebedorAutorizado(conn,recebedorId)) return NotFound();
+        var conta=await LerConfig(conn,recebedorId);
+        var online=conta.Modalidade is "ONLINE" or "AMBOS" && await ContaApta(conta,recebedorId);
+        return Ok(new ConfiguracaoPagamentoResponse(conta.Modalidade,online,online,null,TarifaPercentualBps(),TarifaFixaCentavos(),TarifaPixCentavos()));
     }
 
     [HttpGet("minha-configuracao")]
-    [Authorize(Roles = "EMPRESA,AUTONOMO")]
+    [Authorize(Roles="EMPRESA,AUTONOMO")]
     public async Task<IActionResult> MinhaConfiguracao()
     {
-        if (!User.TryGetUsuarioId(out var id)) return Unauthorized();
-        await using var conn = await OpenAsync();
-        var (modalidade, conta) = await LerConfig(conn,id);
-        var apta = await ContaApta(conta);
-        return Ok(new ConfiguracaoPagamentoResponse(modalidade, apta && (modalidade is "ONLINE" or "AMBOS"),
-            apta, conta, TarifaPercentualBps(), TarifaFixaCentavos()));
+        if(!User.TryGetUsuarioId(out var id)) return Unauthorized();
+        await using var conn=await OpenAsync();
+        var conta=await LerConfig(conn,id);
+        var apta=await ContaApta(conta,id);
+        return Ok(new ConfiguracaoPagamentoResponse(conta.Modalidade,apta && conta.Modalidade is "ONLINE" or "AMBOS",
+            apta,conta.Id,TarifaPercentualBps(),TarifaFixaCentavos(),TarifaPixCentavos()));
     }
 
     [HttpPut("minha-configuracao")]
-    [Authorize(Roles = "EMPRESA,AUTONOMO")]
+    [Authorize(Roles="EMPRESA,AUTONOMO")]
     public async Task<IActionResult> SalvarConfiguracao([FromBody] ModoPagamentoRequest request)
     {
-        if (!User.TryGetUsuarioId(out var id)) return Unauthorized();
-        var modo = request.Modalidade?.Trim().ToUpperInvariant();
-        if (modo is not ("PRESENCIAL" or "ONLINE" or "AMBOS"))
-            return BadRequest(new { erro = "Modalidade inválida." });
-        await using var conn = await OpenAsync();
-        if (modo != "PRESENCIAL")
-        {
-            var (_, conta) = await LerConfig(conn, id);
-            if (!await ContaApta(conta))
-                return Conflict(new { erro = "Conecte e habilite sua conta Stripe antes de ativar pagamentos online." });
-        }
-        await using var cmd = new NpgsqlCommand(@"
-            INSERT INTO CONFIGURACOES_PAGAMENTO(USUARIO_FK,MODALIDADE)
-            VALUES(@id,@modo)
-            ON CONFLICT(USUARIO_FK) DO UPDATE SET MODALIDADE=EXCLUDED.MODALIDADE,
-                ATUALIZADO_EM=NOW()", conn);
-        cmd.Parameters.AddWithValue("id",id);
-        cmd.Parameters.AddWithValue("modo",modo!);
-        await cmd.ExecuteNonQueryAsync();
-        return NoContent();
+        if(!User.TryGetUsuarioId(out var id)) return Unauthorized();
+        var modo=request.Modalidade?.Trim().ToUpperInvariant();
+        if(modo is not ("PRESENCIAL" or "ONLINE" or "AMBOS")) return BadRequest(new {erro="Modalidade inválida."});
+        await using var conn=await OpenAsync();
+        if(modo!="PRESENCIAL" && !await ContaApta(await LerConfig(conn,id),id))
+            return Conflict(new {erro="Conclua a aprovação da conta Asaas antes de aceitar pagamentos online."});
+        await using var cmd=new NpgsqlCommand(@"INSERT INTO configuracoes_pagamento_asaas(usuario_fk,modalidade)
+            VALUES(@id,@modo) ON CONFLICT(usuario_fk) DO UPDATE SET modalidade=EXCLUDED.modalidade,atualizado_em=NOW()",conn);
+        cmd.Parameters.AddWithValue("id",id);cmd.Parameters.AddWithValue("modo",modo!);
+        await cmd.ExecuteNonQueryAsync();return NoContent();
     }
 
-    [HttpPost("conectar-stripe")]
-    [Authorize(Roles = "EMPRESA,AUTONOMO")]
-    public async Task<IActionResult> ConectarStripe()
+    [HttpPost("conectar-asaas")]
+    [Authorize(Roles="EMPRESA,AUTONOMO")]
+    public async Task<IActionResult> ConectarAsaas([FromBody] CadastroAsaas cadastro)
     {
-        if (!User.TryGetUsuarioId(out var id)) return Unauthorized();
-        // Validar a URL antes de criar qualquer recurso na Stripe.
-        var frontend = FrontendBaseUrl();
-        await using var conn = await OpenAsync();
-        var (_, accountId) = await LerConfig(conn,id);
-        if (string.IsNullOrWhiteSpace(accountId))
+        if(!User.TryGetUsuarioId(out var id)) return Unauthorized();
+        if(!Asaas.Habilitado) return StatusCode(503,new {erro="Recebimentos Asaas ainda não configurados pela plataforma."});
+        var cpf=AsaasAgendamentos.Digitos(cadastro.CpfCnpj);
+        var celular=AsaasAgendamentos.Digitos(cadastro.Celular);
+        var cep=AsaasAgendamentos.Digitos(cadastro.Cep);
+        if(cpf.Length is not (11 or 14) || celular.Length is not (10 or 11) || cep.Length!=8 ||
+            cadastro.RendaMensal<=0 || string.IsNullOrWhiteSpace(cadastro.Nome) || string.IsNullOrWhiteSpace(cadastro.Email)
+            || !System.Net.Mail.MailAddress.TryCreate(cadastro.Email,out _) ||
+            string.IsNullOrWhiteSpace(cadastro.Rua) || string.IsNullOrWhiteSpace(cadastro.Numero) || string.IsNullOrWhiteSpace(cadastro.Bairro))
+            return BadRequest(new {erro="Preencha os dados cadastrais obrigatórios."});
+        if(cpf.Length==11 && (!DateOnly.TryParseExact(cadastro.Nascimento,"yyyy-MM-dd",out var nascimento) || nascimento>=DateOnly.FromDateTime(DateTime.UtcNow).AddYears(-18)))
+            return BadRequest(new {erro="Informe a data de nascimento de um titular maior de idade."});
+        if(cpf.Length==14 && cadastro.TipoEmpresa is not ("MEI" or "LIMITED" or "INDIVIDUAL" or "ASSOCIATION"))
+            return BadRequest(new {erro="Selecione o tipo de empresa."});
+        // Validar todos os segredos antes de criar um recurso externo.
+        var webhookToken=Asaas.TokenWebhook(id);
+        Asaas.ValidarCriptografia();
+        var webhookUrl=Asaas.WebhookBase.TrimEnd('/')+"/api/pagamentos-agendamento/webhook-asaas/"+id;
+        await using var conn=await OpenAsync();
+        await using(var reservar=new NpgsqlCommand(@"INSERT INTO configuracoes_pagamento_asaas(usuario_fk,criando,ambiente)
+            VALUES(@id,true,@ambiente) ON CONFLICT(usuario_fk) DO UPDATE SET criando=true,ambiente=EXCLUDED.ambiente
+            WHERE configuracoes_pagamento_asaas.asaas_account_id IS NULL AND NOT configuracoes_pagamento_asaas.criando
+            RETURNING usuario_fk",conn))
         {
-            // Accounts v2: novas plataformas não podem criar contas via POST /v1/accounts.
-            // Cobrança direta com dashboard completo: a Stripe assume perdas, conforme a modalidade SaaS.
-            try
-            {
-                using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
-                client.DefaultRequestHeaders.Authorization =
-                    new AuthenticationHeaderValue("Bearer", Required("Stripe:SecretKey"));
-                client.DefaultRequestHeaders.Add("Stripe-Version", "2026-10-28.endive");
-
-                var payload = new
-                {
-                    dashboard = "full",
-                    identity = new { country = "br", entity_type = User.IsInRole("EMPRESA") ? "company" : "individual" },
-                    configuration = new
-                    {
-                        merchant = new
-                        {
-                            capabilities = new { card_payments = new { requested = true } }
-                        }
-                    },
-                    defaults = new
-                    {
-                        responsibilities = new
-                        {
-                            fees_collector = "stripe",
-                            losses_collector = "stripe"
-                        }
-                    },
-                    metadata = new Dictionary<string, string> { ["nexoelo_recebedor_id"] = id.ToString() }
-                };
-                using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.stripe.com/v2/core/accounts")
-                {
-                    Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
-                };
-                request.Headers.Add("Idempotency-Key", "nexoelo-connect-direct-merchant-v2-" + id);
-                using var response = await client.SendAsync(request);
-                var json = await response.Content.ReadAsStringAsync();
-                if (!response.IsSuccessStatusCode)
-                {
-                    string? stripeCode = null;
-                    var camposInvalidos = new List<string>();
-                    try
-                    {
-                        using var error = JsonDocument.Parse(json);
-                        var item = error.RootElement;
-                        if (item.TryGetProperty("error", out var nested)
-                            && nested.ValueKind == JsonValueKind.Object) item = nested;
-                        if (item.TryGetProperty("code", out var code)) stripeCode = code.GetString();
-                        if (item.TryGetProperty("invalid_fields", out var fields) && fields.ValueKind == JsonValueKind.Array)
-                        {
-                            foreach (var field in fields.EnumerateArray())
-                            {
-                                if (field.ValueKind != JsonValueKind.Object) continue;
-                                var name = field.TryGetProperty("field", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString() : null;
-                                var reason = field.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() : null;
-                                if (!string.IsNullOrWhiteSpace(name))
-                                    camposInvalidos.Add(string.IsNullOrWhiteSpace(reason) ? name! : name + ": " + reason);
-                            }
-                        }
-                    }
-                    catch (JsonException) { /* Resposta externa sem JSON válido. */ }
-
-                    var requestId = response.Headers.TryGetValues("Request-Id", out var requestIds)
-                        ? requestIds.FirstOrDefault() : null;
-                    _logger.LogError("Stripe Accounts v2 recusou criação do recebedor {RecebedorId}. HTTP {Status}, código {StripeCode}, campos {CamposInvalidos}, request ID {StripeRequestId}",
-                        id, (int)response.StatusCode, stripeCode, string.Join(" | ", camposInvalidos), requestId);
-                    return StatusCode(StatusCodes.Status422UnprocessableEntity, new
-                    {
-                        erro = stripeCode == "account_creation_losses_collector_unavailable"
-                            ? "A Stripe rejeitou a responsabilidade por perdas da plataforma. Confirme que o deploy usa cobranças diretas e a configuração losses_collector: stripe."
-                            : stripeCode == "invalid_fields"
-                                ? "A Stripe identificou campos inválidos na criação da conta recebedora."
-                                : "A Stripe não autorizou a criação da conta recebedora. Verifique os requisitos da plataforma Stripe Connect no ambiente selecionado.",
-                        codigo = stripeCode ?? "stripe_connect_account_v2_error",
-                        camposInvalidos,
-                        stripeRequestId = requestId
-                    });
-                }
-
-                using var createdAccount = JsonDocument.Parse(json);
-                if (!createdAccount.RootElement.TryGetProperty("id", out var accountElement)
-                    || string.IsNullOrWhiteSpace(accountElement.GetString()))
-                    throw new InvalidOperationException("Stripe Accounts v2 retornou resposta sem ID da conta.");
-
-                accountId = accountElement.GetString();
-            }
-            catch (HttpRequestException ex)
-            {
-                _logger.LogError(ex, "Falha de comunicação com Stripe Accounts v2 para {RecebedorId}", id);
-                return StatusCode(StatusCodes.Status502BadGateway,
-                    new { erro = "Não foi possível comunicar com a Stripe para criar a conta recebedora." });
-            }
-
-            await using var update = new NpgsqlCommand(@"
-                INSERT INTO CONFIGURACOES_PAGAMENTO(USUARIO_FK,STRIPE_CONNECTED_ACCOUNT_ID)
-                VALUES(@id,@conta)
-                ON CONFLICT(USUARIO_FK) DO UPDATE SET
-                 STRIPE_CONNECTED_ACCOUNT_ID = COALESCE(CONFIGURACOES_PAGAMENTO.STRIPE_CONNECTED_ACCOUNT_ID,
-                                                         EXCLUDED.STRIPE_CONNECTED_ACCOUNT_ID),
-                 ATUALIZADO_EM = NOW()", conn);
-            update.Parameters.AddWithValue("id",id);
-            update.Parameters.AddWithValue("conta",accountId);
-            await update.ExecuteNonQueryAsync();
-            // Se houve conexão simultânea, considerar sempre a conta já persistida.
-            (_,accountId) = await LerConfig(conn,id);
+            reservar.Parameters.AddWithValue("id",id);reservar.Parameters.AddWithValue("ambiente",Asaas.Ambiente);
+            if(await reservar.ExecuteScalarAsync()==null)
+                return Conflict(new {erro="Conta já cadastrada ou criação pendente. Consulte a situação; não crie outra conta."});
         }
-        var basePath = User.IsInRole("EMPRESA") ? "/empresa/pagamentos" : "/autonomo/pagamentos";
+        var payload=new Dictionary<string,object?> {
+            ["name"]=cadastro.Nome.Trim(),["email"]=cadastro.Email.Trim(),["cpfCnpj"]=cpf,["mobilePhone"]=celular,
+            ["incomeValue"]=cadastro.RendaMensal,["address"]=cadastro.Rua.Trim(),["addressNumber"]=cadastro.Numero.Trim(),
+            ["province"]=cadastro.Bairro.Trim(),["postalCode"]=cep,["complement"]=cadastro.Complemento,
+            ["webhooks"]=new[]{new {name="NexoElo pagamentos",url=webhookUrl,email=Asaas.EmailWebhook,
+                enabled=true,interrupted=false,apiVersion=3,authToken=webhookToken,sendType="SEQUENTIALLY",
+                events=new[]{"CHECKOUT_PAID","CHECKOUT_CANCELED","CHECKOUT_EXPIRED"}}}
+        };
+        if(cpf.Length==11) payload["birthDate"]=cadastro.Nascimento; else payload["companyType"]=cadastro.TipoEmpresa;
         try
         {
-            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
-            client.DefaultRequestHeaders.Authorization =
-                new AuthenticationHeaderValue("Bearer", Required("Stripe:SecretKey"));
-            client.DefaultRequestHeaders.Add("Stripe-Version", "2026-10-28.endive");
-            var payload = new
-            {
-                account = accountId,
-                use_case = new
-                {
-                    type = "account_onboarding",
-                    account_onboarding = new
-                    {
-                        refresh_url = frontend + basePath + "?stripe=renovar",
-                        return_url = frontend + basePath + "?stripe=retorno"
-                    }
-                }
-            };
-            using var response = await client.PostAsync("https://api.stripe.com/v2/core/account_links",
-                new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json"));
-            var json = await response.Content.ReadAsStringAsync();
-            if (!response.IsSuccessStatusCode)
-            {
-                string? code = null;
-                var camposInvalidos = new List<string>();
-                try
-                {
-                    using var error = JsonDocument.Parse(json);
-                    var node = error.RootElement;
-                    if (node.TryGetProperty("error", out var nested) && nested.ValueKind == JsonValueKind.Object)
-                        node = nested;
-                    if (node.TryGetProperty("code", out var value)) code = value.GetString();
-                    if (node.TryGetProperty("invalid_fields", out var fields) && fields.ValueKind == JsonValueKind.Array)
-                    {
-                        foreach (var field in fields.EnumerateArray())
-                        {
-                            if (field.ValueKind != JsonValueKind.Object) continue;
-                            var name = field.TryGetProperty("field", out var n) && n.ValueKind == JsonValueKind.String
-                                ? n.GetString() : null;
-                            var reason = field.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String
-                                ? m.GetString() : null;
-                            if (!string.IsNullOrWhiteSpace(name))
-                                camposInvalidos.Add(string.IsNullOrWhiteSpace(reason) ? name! : name + ": " + reason);
-                        }
-                    }
-                }
-                catch (JsonException) { }
-                var requestId = response.Headers.TryGetValues("Request-Id", out var requestIds)
-                    ? requestIds.FirstOrDefault() : null;
-                _logger.LogError(
-                    "Stripe recusou onboarding v2 de {RecebedorId}. HTTP {Status}, código {StripeCode}, campos inválidos {InvalidFields}, request ID {StripeRequestId}",
-                    id, (int)response.StatusCode, code, string.Join(" | ", camposInvalidos), requestId);
-                return StatusCode(StatusCodes.Status422UnprocessableEntity, new
-                {
-                    erro = code == "invalid_fields"
-                        ? "A Stripe rejeitou parâmetros do link de cadastro da conta recebedora."
-                        : "A Stripe recusou o cadastro da conta recebedora. Consulte o código e o request ID.",
-                    codigo = code ?? "stripe_onboarding_v2_error",
-                    camposInvalidos,
-                    stripeRequestId = requestId
-                });
-            }
-            using var result = JsonDocument.Parse(json);
-            if (!result.RootElement.TryGetProperty("url", out var url))
-                throw new InvalidOperationException("Stripe Accounts v2 não retornou URL de onboarding.");
-            return Ok(new { url = url.GetString() });
+            var result=await Asaas.Chamar(HttpMethod.Post,"accounts",Asaas.ChavePai,payload);
+            var account=AsaasAgendamentos.Texto(result,"id");
+            var wallet=AsaasAgendamentos.Texto(result,"walletId");
+            var key=AsaasAgendamentos.Texto(result,"apiKey");
+            if(string.IsNullOrWhiteSpace(account)||string.IsNullOrWhiteSpace(wallet)||string.IsNullOrWhiteSpace(key))
+                throw new InvalidOperationException("Resposta de criação Asaas incompleta.");
+            await using var update=new NpgsqlCommand(@"UPDATE configuracoes_pagamento_asaas
+                SET asaas_account_id=@conta,asaas_wallet_id=@wallet,asaas_key_cipher=@chave,criando=false,criada_em=NOW(),atualizado_em=NOW()
+                WHERE usuario_fk=@id AND criando AND asaas_account_id IS NULL",conn);
+            update.Parameters.AddWithValue("id",id);update.Parameters.AddWithValue("conta",account);
+            update.Parameters.AddWithValue("wallet",wallet);update.Parameters.AddWithValue("chave",Asaas.Cifrar(key,id));
+            if(await update.ExecuteNonQueryAsync()!=1) throw new InvalidOperationException("Conta Asaas não persistida.");
+            return Ok(new {contaAsaas=account});
         }
-        catch (HttpRequestException ex)
+        catch(AsaasFalha ex) when(ex.Status is 400 or 401 or 403 or 422)
         {
-            _logger.LogError(ex, "Erro de rede ao iniciar onboarding Stripe Connect de {RecebedorId}", id);
-            return StatusCode(StatusCodes.Status502BadGateway,
-                new { erro = "Falha de comunicação com a Stripe ao iniciar o cadastro." });
+            await using var reset=new NpgsqlCommand("UPDATE configuracoes_pagamento_asaas SET criando=false WHERE usuario_fk=@id AND asaas_account_id IS NULL",conn);
+            reset.Parameters.AddWithValue("id",id);await reset.ExecuteNonQueryAsync();
+            _logger.LogWarning("Asaas rejeitou criação de subconta {Id}: HTTP {Status}",id,ex.Status);
+            return StatusCode(422,new {erro="O Asaas recusou o cadastro. Confira CPF/CNPJ, dados comerciais e habilitação da conta-pai."});
         }
+        catch(Exception)
+        {
+            _logger.LogError("Criação Asaas com resultado incerto para recebedor {Id}. Requer conciliação antes de nova tentativa.",id);
+            return StatusCode(503,new {erro="Criação pendente de confirmação. Não tente criar outra conta; contate o suporte."});
+        }
+    }
+
+    [HttpGet("documentos-asaas")]
+    [Authorize(Roles="EMPRESA,AUTONOMO")]
+    public async Task<IActionResult> DocumentosAsaas()
+    {
+        if(!User.TryGetUsuarioId(out var id)) return Unauthorized();
+        await using var conn=await OpenAsync();
+        var conta=await LerConfig(conn,id);
+        if(conta.Id==null || conta.Chave==null || conta.Ambiente!=Asaas.Ambiente) return Conflict(new {erro="Conta Asaas indisponível neste ambiente."});
+        if(conta.CriadaEm.HasValue && DateTime.UtcNow-DateTime.SpecifyKind(conta.CriadaEm.Value,DateTimeKind.Utc)<TimeSpan.FromSeconds(15))
+            return Conflict(new {erro="Aguarde a validação inicial do Asaas e consulte novamente."});
+        try
+        {
+            var doc=await Asaas.Chamar(HttpMethod.Get,"myAccount/documents",Asaas.Decifrar(conta.Chave,id));
+            var itens=doc.ValueKind==JsonValueKind.Array?doc:doc.TryGetProperty("data",out var data)?data:default;
+            var documentos=new List<object>();
+            if(itens.ValueKind==JsonValueKind.Array) foreach(var item in itens.EnumerateArray())
+            {
+                var url=AsaasAgendamentos.Texto(item,"onboardingUrl");
+                documentos.Add(new {tipo=AsaasAgendamentos.Texto(item,"type"),status=AsaasAgendamentos.Texto(item,"status"),
+                    descricao=AsaasAgendamentos.Texto(item,"description"),url=AsaasAgendamentos.UrlSegura(url)?url:null});
+            }
+            return Ok(documentos);
+        }
+        catch(Exception ex) when(ex is AsaasFalha or HttpRequestException or TaskCanceledException or InvalidOperationException)
+        {return StatusCode(503,new {erro="Não foi possível consultar os documentos Asaas."});}
     }
 
     private async Task<Cobranca?> LerCobranca(NpgsqlConnection conn, int agendamentoId)
@@ -367,11 +248,11 @@ public sealed class PagamentosAgendamentoController : ControllerBase
                      JOIN SERVICOS SV ON SV.ID_SERVICO=APS.SERVICO_FK
                      WHERE APS.AGENDAMENTO_FK=A.ID_AGENDAMENTO), S.VALOR_SERVICO),
                    A.STATUS_AGENDAMENTO,
-                   COALESCE(CP.MODALIDADE,'PRESENCIAL'),CP.STRIPE_CONNECTED_ACCOUNT_ID
+                   COALESCE(CP.MODALIDADE,'PRESENCIAL'),CP.ASAAS_ACCOUNT_ID
               FROM AGENDAMENTOS A
               JOIN SERVICOS S ON S.ID_SERVICO=A.SERVICO_FK
               JOIN CLIENTES C ON C.ID_CLIENTE=A.CLIENTE_FK
-              LEFT JOIN CONFIGURACOES_PAGAMENTO CP ON CP.USUARIO_FK=S.USUARIO_FK
+              LEFT JOIN CONFIGURACOES_PAGAMENTO_ASAAS CP ON CP.USUARIO_FK=S.USUARIO_FK
              WHERE A.ID_AGENDAMENTO=@id",conn);
         cmd.Parameters.AddWithValue("id",agendamentoId);
         await using var rd=await cmd.ExecuteReaderAsync();
@@ -382,21 +263,13 @@ public sealed class PagamentosAgendamentoController : ControllerBase
 
     private static long Centavos(decimal valor) => checked((long)decimal.Round(valor*100,0,MidpointRounding.AwayFromZero));
 
-    // Tarifa de processamento estimada para cartão nacional: 3,99% + R$ 0,39.
-    // Permite atualizar a precificação sem alterar assinaturas ou valores de serviços.
-    // É obrigatório conferir as tarifas reais contratadas no Stripe antes da produção.
-    private int TarifaPercentualBps() => int.TryParse(_config["PagamentoAgendamento:TarifaCartaoBps"], out var bps)
-        && bps >= 0 && bps < 10000 ? bps : 399;
-    private long TarifaFixaCentavos() => long.TryParse(_config["PagamentoAgendamento:TarifaCartaoFixaCentavos"], out var valor)
-        && valor >= 0 ? valor : 39;
-
-    private (long Total, long Tarifa) CalcularCobrancaOnline(long valorServico)
+    private int TarifaPercentualBps() => int.TryParse(_config["Asaas:TarifaCartaoBps"],out var bps)&&bps>=0&&bps<10000?bps:299;
+    private long TarifaFixaCentavos() => long.TryParse(_config["Asaas:TarifaCartaoFixaCentavos"],out var v)&&v>=0?v:49;
+    private long TarifaPixCentavos() => long.TryParse(_config["Asaas:TarifaPixCentavos"],out var v)&&v>=0?v:199;
+    private (long Total,long Tarifa) CalcularCobrancaOnline(long valor,string meio)
     {
-        if (valorServico <= 0) throw new ArgumentOutOfRangeException(nameof(valorServico));
-        // Arredonda para cima: o valor transferido ao prestador nunca é reduzido.
-        var total = checked((long)decimal.Ceiling(
-            (valorServico + TarifaFixaCentavos()) * 10000m / (10000 - TarifaPercentualBps())));
-        return (total, total - valorServico);
+        var total=meio=="PIX"?checked(valor+TarifaPixCentavos()):checked((long)decimal.Ceiling((valor+TarifaFixaCentavos())*10000m/(10000-TarifaPercentualBps())));
+        return (total,total-valor);
     }
     private static bool Aberto(Cobranca pedido) => pedido.StatusAgendamento.Trim().Equals("AGENDADO",StringComparison.OrdinalIgnoreCase);
 
@@ -410,7 +283,7 @@ public sealed class PagamentosAgendamentoController : ControllerBase
         if (agendamento is null) return NotFound();
         if (agendamento.ClienteId!=userId && agendamento.RecebedorId!=userId) return Forbid();
         await using var cmd=new NpgsqlCommand(@"
-           SELECT METODO,STATUS,VALOR_CENTAVOS FROM PAGAMENTOS_AGENDAMENTO WHERE AGENDAMENTO_FK=@id",conn);
+           SELECT METODO,STATUS,VALOR_CENTAVOS FROM PAGAMENTOS_AGENDAMENTO_ASAAS WHERE AGENDAMENTO_FK=@id",conn);
         cmd.Parameters.AddWithValue("id",id);
         await using var rd=await cmd.ExecuteReaderAsync();
         if (!await rd.ReadAsync()) return Ok(new { status="NAO_INICIADO",valor=agendamento.Valor });
@@ -430,7 +303,7 @@ public sealed class PagamentosAgendamentoController : ControllerBase
         if (a.Modalidade is not ("PRESENCIAL" or "AMBOS"))
             return Conflict(new {erro="O estabelecimento não aceita pagamento presencial."});
         await using var cmd=new NpgsqlCommand(@"
-          INSERT INTO PAGAMENTOS_AGENDAMENTO
+          INSERT INTO PAGAMENTOS_AGENDAMENTO_ASAAS
            (AGENDAMENTO_FK,RECEBEDOR_USUARIO_FK,CLIENTE_USUARIO_FK,VALOR_CENTAVOS,METODO,STATUS)
           VALUES(@a,@r,@c,@v,'PRESENCIAL','PENDENTE')
           ON CONFLICT(AGENDAMENTO_FK) DO NOTHING",conn);
@@ -445,123 +318,92 @@ public sealed class PagamentosAgendamentoController : ControllerBase
 
     [HttpPost("agendamento/{id:int}/checkout")]
     [Authorize(Roles="CLIENTE")]
-    public async Task<IActionResult> Checkout(int id)
+    public async Task<IActionResult> Checkout(int id,[FromBody(EmptyBodyBehavior=Microsoft.AspNetCore.Mvc.ModelBinding.EmptyBodyBehavior.Allow)] CheckoutRequest? request)
     {
-        if (!User.TryGetUsuarioId(out var userId)) return Unauthorized();
+        if(!User.TryGetUsuarioId(out var userId)) return Unauthorized();
         await using var conn=await OpenAsync();
         var a=await LerCobranca(conn,id);
-        if (a is null) return NotFound();
-        if (a.ClienteId != userId) return Forbid();
-        if (!Aberto(a)) return Conflict(new {erro="Agendamento não está ativo."});
-        if (a.Modalidade is not ("ONLINE" or "AMBOS") || !await ContaApta(a.ContaStripe))
+        if(a is null) return NotFound();
+        if(a.ClienteId!=userId) return Forbid();
+        if(!Aberto(a)) return Conflict(new {erro="Agendamento não está ativo."});
+        var conta=await LerConfig(conn,a.RecebedorId);
+        if(a.Modalidade is not ("ONLINE" or "AMBOS") || !await ContaApta(conta,a.RecebedorId))
             return Conflict(new {erro="Pagamento online indisponível para este estabelecimento."});
-        var valorServicoCentavos=Centavos(a.Valor);
-        if(valorServicoCentavos<=0) return BadRequest(new {erro="Valor de cobrança inválido."});
-        var (cents, tarifaCentavos)=CalcularCobrancaOnline(valorServicoCentavos);
-
-        await using var transaction=await conn.BeginTransactionAsync();
-        // Impede checkouts concorrentes do mesmo agendamento.
-        await using(var lockCmd = new NpgsqlCommand("SELECT pg_advisory_xact_lock(8741,@id)",conn,transaction))
+        var valor=Centavos(a.Valor);
+        if(valor<=0) return BadRequest(new {erro="Valor inválido."});
+        var meio=request?.Meio?.Trim().ToUpperInvariant()??"CREDIT_CARD";
+        if(meio is not ("PIX" or "CREDIT_CARD")) return BadRequest(new {erro="Forma de pagamento inválida."});
+        var (total,tarifa)=CalcularCobrancaOnline(valor,meio);
+        var referencia=Guid.NewGuid().ToString("N");
+        var frontend=FrontendBaseUrl();
+        var key=Asaas.Decifrar(conta.Chave!,a.RecebedorId);
+        // Reserva durável antes do POST externo: falhas ambíguas não geram uma segunda cobrança.
+        await using(var tx=await conn.BeginTransactionAsync())
         {
-            lockCmd.Parameters.AddWithValue("id",id);
-            await lockCmd.ExecuteNonQueryAsync();
-        }
-        var tentativa = 0;
-        await using(var existing = new NpgsqlCommand(@"
-          SELECT STATUS,STRIPE_SESSION_ID,METODO,TENTATIVA
-          FROM PAGAMENTOS_AGENDAMENTO WHERE AGENDAMENTO_FK=@id FOR UPDATE",conn,transaction))
-        {
-            existing.Parameters.AddWithValue("id",id);
-            await using var rd=await existing.ExecuteReaderAsync();
-            if(await rd.ReadAsync())
+            await using(var lockCmd=new NpgsqlCommand("SELECT pg_advisory_xact_lock(8741,@id)",conn,tx))
+            {lockCmd.Parameters.AddWithValue("id",id);await lockCmd.ExecuteNonQueryAsync();}
+            await using(var existing=new NpgsqlCommand(@"SELECT status,metodo,asaas_checkout_id,meio_online,valor_centavos,valor_servico_centavos,asaas_conta_id
+                FROM pagamentos_agendamento_asaas WHERE agendamento_fk=@id FOR UPDATE",conn,tx))
             {
-                var status=rd.GetString(0);
-                var session=rd.IsDBNull(1)?null:rd.GetString(1);
-                var metodo=rd.GetString(2);
-                tentativa=rd.GetInt32(3);
-                await rd.CloseAsync();
-                if(status=="PAGO" || metodo!="ONLINE") return Conflict(new {erro="Pagamento já registrado."});
-                if(!string.IsNullOrWhiteSpace(session))
+                existing.Parameters.AddWithValue("id",id);
+                await using var rd=await existing.ExecuteReaderAsync();
+                if(await rd.ReadAsync())
                 {
-                    var existingSession=await new SessionService(StripeClient).GetAsync(session, null,
-                        new RequestOptions { StripeAccount = a.ContaStripe });
-                    if(existingSession.Status=="open" && existingSession.AmountTotal == cents
-                        && !string.IsNullOrWhiteSpace(existingSession.Url))
-                        return Ok(new {url=existingSession.Url,
-                            valorServico=valorServicoCentavos/100m, tarifa=tarifaCentavos/100m, total=cents/100m});
-                    // Sessões antigas sem a taxa visível não podem ser reutilizadas.
-                    if(existingSession.Status=="open" && existingSession.AmountTotal != cents)
+                    var status=rd.GetString(0);var metodo=rd.GetString(1);var checkout=rd.IsDBNull(2)?null:rd.GetString(2);
+                    var anterior=rd.IsDBNull(3)?null:rd.GetString(3);var totalAnterior=rd.GetInt64(4);
+                    var valorAnterior=rd.IsDBNull(5)?valor:rd.GetInt64(5);var contaAnterior=rd.IsDBNull(6)?null:rd.GetString(6);
+                    await rd.CloseAsync();
+                    if(metodo!="ONLINE"||status is "PAGO" or "REEMBOLSADO"||contaAnterior!=conta.Id)
+                        return Conflict(new {erro="Pagamento já registrado ou vinculado a outra conta."});
+                    if(status=="PENDENTE")
                     {
-                        await new SessionService(StripeClient).ExpireAsync(session, null,
-                            new RequestOptions { StripeAccount = a.ContaStripe });
-                        existingSession.Status = "expired";
+                        if(checkout==null) return Conflict(new {erro="Checkout em conciliação. Não faça outro pagamento."});
+                        return Ok(new {url=Asaas.LinkCheckout(checkout),valorServico=valorAnterior/100m,tarifa=(totalAnterior-valorAnterior)/100m,total=totalAnterior/100m});
                     }
-                    if(existingSession.Status != "expired" || existingSession.PaymentStatus == "paid")
-                        return Conflict(new {erro="Aguardando a confirmação do pagamento anterior."});
-                    tentativa++;
-                    // A sessão antiga expirou e não pode mais receber pagamento.
-                    await using var reset = new NpgsqlCommand(@"
-                        UPDATE PAGAMENTOS_AGENDAMENTO SET STRIPE_SESSION_ID=NULL,
-                            TENTATIVA=@tentativa,ATUALIZADO_EM=NOW()
-                        WHERE AGENDAMENTO_FK=@id AND METODO='ONLINE' AND STATUS='PENDENTE'",conn,transaction);
-                    reset.Parameters.AddWithValue("tentativa",tentativa);
-                    reset.Parameters.AddWithValue("id",id);
-                    await reset.ExecuteNonQueryAsync();
+                    if(status!="FALHOU") return Conflict(new {erro="Pagamento indisponível."});
+                    meio=request?.Meio is null && anterior!=null?anterior:meio;
+                    (total,tarifa)=CalcularCobrancaOnline(valor,meio);
                 }
             }
-            else await rd.CloseAsync();
+            await using var reserve=new NpgsqlCommand(@"INSERT INTO pagamentos_agendamento_asaas
+                (agendamento_fk,recebedor_usuario_fk,cliente_usuario_fk,valor_centavos,valor_servico_centavos,metodo,status,meio_online,asaas_conta_id,referencia)
+                VALUES(@id,@r,@c,@total,@valor,'ONLINE','PENDENTE',@meio,@conta,@ref)
+                ON CONFLICT(agendamento_fk) DO UPDATE SET status='PENDENTE',asaas_checkout_id=NULL,referencia=EXCLUDED.referencia,
+                valor_centavos=EXCLUDED.valor_centavos,valor_servico_centavos=EXCLUDED.valor_servico_centavos,meio_online=EXCLUDED.meio_online,atualizado_em=NOW()
+                WHERE pagamentos_agendamento_asaas.metodo='ONLINE' AND pagamentos_agendamento_asaas.status='FALHOU'",conn,tx);
+            reserve.Parameters.AddWithValue("id",id);reserve.Parameters.AddWithValue("r",a.RecebedorId);reserve.Parameters.AddWithValue("c",userId);
+            reserve.Parameters.AddWithValue("total",total);reserve.Parameters.AddWithValue("valor",valor);reserve.Parameters.AddWithValue("meio",meio);
+            reserve.Parameters.AddWithValue("conta",conta.Id!);reserve.Parameters.AddWithValue("ref",referencia);
+            if(await reserve.ExecuteNonQueryAsync()!=1) return Conflict(new {erro="Já existe um pagamento."});
+            await tx.CommitAsync();
         }
-
-        var frontend=FrontendBaseUrl();
-        var options=new SessionCreateOptions {
-            Mode="payment",
-            SuccessUrl=frontend+"/cliente-final/home?pagamento=retorno",
-            CancelUrl=frontend+"/cliente-final/home?pagamento=cancelado",
-            ClientReferenceId=id.ToString(),
-            Metadata=new Dictionary<string,string> {["agendamento_id"]=id.ToString(),
-                ["recebedor_id"]=a.RecebedorId.ToString()},
-            // Direct charge: a cobrança ocorre na conta Stripe do estabelecimento.
-            // O prestador recebe o total menos a tarifa da Stripe, compensada pelo acréscimo pago pelo cliente.
-            // Nenhum application_fee_amount é cobrado pela NexoCeo.
-            LineItems=new List<SessionLineItemOptions> {
-                new() { Quantity=1, PriceData=new SessionLineItemPriceDataOptions {
-                    Currency="brl",UnitAmount=valorServicoCentavos,
-                    ProductData=new SessionLineItemPriceDataProductDataOptions {
-                        Name="Serviços do agendamento #"+id
-                    }
-                }},
-                new() { Quantity=1, PriceData=new SessionLineItemPriceDataOptions {
-                    Currency="brl",UnitAmount=tarifaCentavos,
-                    ProductData=new SessionLineItemPriceDataProductDataOptions {
-                        Name="Custo do pagamento online"
-                    }
-                }}
-            }
-        };
-        var checkout=await new SessionService(StripeClient).CreateAsync(options,
-            new RequestOptions {IdempotencyKey="nexoelo-agendamento-checkout-direct-"+id+"-"+tentativa,
-                StripeAccount=a.ContaStripe});
-        await using(var insert=new NpgsqlCommand(@"
-          INSERT INTO PAGAMENTOS_AGENDAMENTO
-           (AGENDAMENTO_FK,RECEBEDOR_USUARIO_FK,CLIENTE_USUARIO_FK,VALOR_CENTAVOS,METODO,STATUS,STRIPE_SESSION_ID)
-          VALUES(@a,@r,@c,@v,'ONLINE','PENDENTE',@session)
-          ON CONFLICT(AGENDAMENTO_FK) DO UPDATE SET
-           STRIPE_SESSION_ID=EXCLUDED.STRIPE_SESSION_ID,
-           ATUALIZADO_EM=NOW()
-          WHERE PAGAMENTOS_AGENDAMENTO.METODO='ONLINE'
-            AND PAGAMENTOS_AGENDAMENTO.STATUS='PENDENTE'
-            AND PAGAMENTOS_AGENDAMENTO.STRIPE_SESSION_ID IS NULL",conn,transaction))
+        try
         {
-            insert.Parameters.AddWithValue("a",id);
-            insert.Parameters.AddWithValue("r",a.RecebedorId);
-            insert.Parameters.AddWithValue("c",userId);
-            insert.Parameters.AddWithValue("v",cents);
-            insert.Parameters.AddWithValue("session",checkout.Id);
-            if(await insert.ExecuteNonQueryAsync()!=1)
-                return Conflict(new {erro="Outro pagamento já foi registrado."});
+            var itens=new List<object>{new {name="Serviços do agendamento #"+id,description="Atendimento agendado",quantity=1,value=valor/100m}};
+            if(tarifa>0) itens.Add(new {name="Custo do pagamento online",description="Taxa estimada de processamento",quantity=1,value=tarifa/100m});
+            var payload=new {billingTypes=new[]{meio},chargeTypes=new[]{"DETACHED"},minutesToExpire=30,externalReference=referencia,
+                callback=new {successUrl=frontend+"/cliente-final/home?pagamento=retorno",cancelUrl=frontend+"/cliente-final/home?pagamento=cancelado",
+                    expiredUrl=frontend+"/cliente-final/home?pagamento=expirado"},items=itens};
+            var result=await Asaas.Chamar(HttpMethod.Post,"checkouts",key,payload);
+            var checkout=AsaasAgendamentos.Texto(result,"id");
+            if(string.IsNullOrWhiteSpace(checkout)) throw new InvalidOperationException("Checkout Asaas sem ID.");
+            await using var update=new NpgsqlCommand(@"UPDATE pagamentos_agendamento_asaas SET asaas_checkout_id=@checkout,atualizado_em=NOW()
+                WHERE agendamento_fk=@id AND referencia=@ref AND status='PENDENTE' AND asaas_checkout_id IS NULL",conn);
+            update.Parameters.AddWithValue("checkout",checkout);update.Parameters.AddWithValue("id",id);update.Parameters.AddWithValue("ref",referencia);
+            if(await update.ExecuteNonQueryAsync()!=1) throw new InvalidOperationException("Checkout não persistido.");
+            return Ok(new {url=Asaas.LinkCheckout(checkout),valorServico=valor/100m,tarifa=tarifa/100m,total=total/100m});
         }
-        await transaction.CommitAsync();
-        return Ok(new {url=checkout.Url, valorServico=valorServicoCentavos/100m, tarifa=tarifaCentavos/100m, total=cents/100m});
+        catch(AsaasFalha ex) when(ex.Status is 400 or 401 or 403 or 422)
+        {
+            await using var reset=new NpgsqlCommand("UPDATE pagamentos_agendamento_asaas SET status='FALHOU' WHERE agendamento_fk=@id AND referencia=@ref AND asaas_checkout_id IS NULL",conn);
+            reset.Parameters.AddWithValue("id",id);reset.Parameters.AddWithValue("ref",referencia);await reset.ExecuteNonQueryAsync();
+            return StatusCode(422,new {erro="Asaas recusou a criação do checkout. Confira a habilitação do estabelecimento."});
+        }
+        catch(Exception)
+        {
+            _logger.LogError("Resultado incerto de checkout Asaas do agendamento {Id}.",id);
+            return StatusCode(503,new {erro="Pagamento em conciliação. Não realize outra cobrança."});
+        }
     }
 
     [HttpGet("pendentes")]
@@ -573,7 +415,7 @@ public sealed class PagamentosAgendamentoController : ControllerBase
         await using var cmd=new NpgsqlCommand(@"
           SELECT P.AGENDAMENTO_FK, P.VALOR_CENTAVOS, A.DATA_AGENDAMENTO,
                  U.NOME_USUARIO AS CLIENTE
-          FROM PAGAMENTOS_AGENDAMENTO P
+          FROM PAGAMENTOS_AGENDAMENTO_ASAAS P
           JOIN AGENDAMENTOS A ON A.ID_AGENDAMENTO=P.AGENDAMENTO_FK
           JOIN USUARIOS U ON U.ID_USUARIO=P.CLIENTE_USUARIO_FK
           WHERE P.RECEBEDOR_USUARIO_FK=@id AND P.METODO='PRESENCIAL'
@@ -595,9 +437,9 @@ public sealed class PagamentosAgendamentoController : ControllerBase
         if(!User.TryGetUsuarioId(out var recebedor)) return Unauthorized();
         await using var conn=await OpenAsync();
         // Apenas o recebedor associado à reserva pode confirmar o dinheiro em espécie,
-        // PIX ou cartão presencialmente. Nenhuma operação Stripe é executada aqui.
+        // PIX ou cartão presencialmente. Nenhuma operação Asaas é executada aqui.
         await using var cmd=new NpgsqlCommand(@"
-          UPDATE PAGAMENTOS_AGENDAMENTO P SET STATUS='PAGO',ATUALIZADO_EM=NOW()
+          UPDATE PAGAMENTOS_AGENDAMENTO_ASAAS P SET STATUS='PAGO',ATUALIZADO_EM=NOW()
           FROM AGENDAMENTOS A
           WHERE P.AGENDAMENTO_FK=@id AND A.ID_AGENDAMENTO=P.AGENDAMENTO_FK
             AND P.RECEBEDOR_USUARIO_FK=@recebedor
@@ -609,89 +451,40 @@ public sealed class PagamentosAgendamentoController : ControllerBase
             Conflict(new {erro="Pagamento não encontrado ou já confirmado."});
     }
 
-    [HttpPost("webhook")]
+    [HttpPost("webhook-asaas/{recebedor:int}")]
     [AllowAnonymous]
-    public Task<IActionResult> Webhook() => ProcessarWebhook(Required("PagamentoAgendamento:WebhookSecret"), false);
-
-    // Endpoint exclusivo para eventos dos estabelecimentos (Connected accounts).
-    // No Stripe Workbench, criar destino do tipo "Connected accounts" com signing secret próprio.
-    [HttpPost("webhook-connect")]
-    [AllowAnonymous]
-    public Task<IActionResult> WebhookConnect() =>
-        ProcessarWebhook(Required("PagamentoAgendamento:ConnectWebhookSecret"), true);
-
-    private async Task<IActionResult> ProcessarWebhook(string webhookSecret, bool conectado)
+    public async Task<IActionResult> WebhookAsaas(int recebedor,[FromBody] JsonElement evento)
     {
-        var signature=Request.Headers["Stripe-Signature"].ToString();
-        if(string.IsNullOrEmpty(signature)) return BadRequest();
-        var json=await new StreamReader(Request.Body).ReadToEndAsync();
-        Event stripeEvent;
-        try
-        {
-            stripeEvent=EventUtility.ConstructEvent(json,signature,webhookSecret);
-        }
-        catch(StripeException)
-        {
-            return BadRequest(new {erro="Assinatura do evento inválida."});
-        }
-        if(stripeEvent.Data.Object is not Session session || session.Mode!="payment")
-            return Ok();
-        // Rejeitar evento Connect recebido no endpoint da plataforma e vice-versa.
-        if(conectado != !string.IsNullOrWhiteSpace(stripeEvent.Account))
-            return BadRequest(new { erro = "Origem do evento Stripe inválida." });
-        if(stripeEvent.Type is not ("checkout.session.completed" or
-              "checkout.session.async_payment_succeeded" or "checkout.session.async_payment_failed"))
-            return Ok();
-        if(!int.TryParse(session.ClientReferenceId,out var agendamentoId))
-            return Ok();
-        var paid=session.PaymentStatus=="paid" ||
-            stripeEvent.Type=="checkout.session.async_payment_succeeded";
-        var failed=stripeEvent.Type=="checkout.session.async_payment_failed";
-        if(!paid && !failed) return Ok();
+        if(!Asaas.ValidarToken(recebedor,Request.Headers["asaas-access-token"].ToString())) return Unauthorized();
+        var tipo=AsaasAgendamentos.Texto(evento,"event");
+        if(tipo is not ("CHECKOUT_PAID" or "CHECKOUT_CANCELED" or "CHECKOUT_EXPIRED")) return Ok();
+        var eventId=AsaasAgendamentos.Texto(evento,"id");
+        if(string.IsNullOrWhiteSpace(eventId)||!evento.TryGetProperty("account",out var account)||!evento.TryGetProperty("checkout",out var checkout)) return BadRequest();
+        var accountId=AsaasAgendamentos.Texto(account,"id");var checkoutId=AsaasAgendamentos.Texto(checkout,"id");
+        if(string.IsNullOrWhiteSpace(accountId)||string.IsNullOrWhiteSpace(checkoutId)) return BadRequest();
         await using var conn=await OpenAsync();
-        // A conta que processou a cobrança deve ser exatamente a conta do prestador.
-        if (conectado)
-        {
-            await using var accountCheck = new NpgsqlCommand(@"
-                SELECT EXISTS (
-                  SELECT 1 FROM PAGAMENTOS_AGENDAMENTO P
-                  JOIN CONFIGURACOES_PAGAMENTO CP ON CP.USUARIO_FK=P.RECEBEDOR_USUARIO_FK
-                  WHERE P.AGENDAMENTO_FK=@agendamento AND P.STRIPE_SESSION_ID=@session
-                    AND CP.STRIPE_CONNECTED_ACCOUNT_ID=@account
-                )", conn);
-            accountCheck.Parameters.AddWithValue("agendamento", agendamentoId);
-            accountCheck.Parameters.AddWithValue("session", session.Id);
-            accountCheck.Parameters.AddWithValue("account", stripeEvent.Account!);
-            if (!(bool)(await accountCheck.ExecuteScalarAsync() ?? false)) return Ok();
-        }
+        var conta=await LerConfig(conn,recebedor);
+        if(conta.Id!=accountId||conta.Ambiente!=Asaas.Ambiente) return Unauthorized();
+        long? cents=AsaasAgendamentos.TotalCheckout(checkout);
+        if(tipo=="CHECKOUT_PAID" && cents is null) return BadRequest();
         await using var tx=await conn.BeginTransactionAsync();
-        await using(var processed=new NpgsqlCommand(@"
-          INSERT INTO PAGAMENTOS_AGENDAMENTO_WEBHOOKS(EVENT_ID) VALUES(@id)
-          ON CONFLICT DO NOTHING",conn,tx))
+        await using(var processed=new NpgsqlCommand(@"INSERT INTO pagamentos_asaas_webhooks(event_id) VALUES(@id) ON CONFLICT DO NOTHING",conn,tx))
+        {processed.Parameters.AddWithValue("id",eventId);if(await processed.ExecuteNonQueryAsync()==0)return Ok();}
+        await using var update=new NpgsqlCommand(@"UPDATE pagamentos_agendamento_asaas SET
+            status=CASE WHEN @pago THEN 'PAGO' ELSE 'FALHOU' END,atualizado_em=NOW()
+            WHERE recebedor_usuario_fk=@r AND asaas_conta_id=@conta AND asaas_checkout_id=@checkout AND metodo='ONLINE'
+            AND (status='PENDENTE' OR (@pago AND status='FALHOU')) AND (NOT @pago OR valor_centavos=@valor)",conn,tx);
+        update.Parameters.AddWithValue("pago",tipo=="CHECKOUT_PAID");update.Parameters.AddWithValue("r",recebedor);
+        update.Parameters.AddWithValue("conta",accountId);update.Parameters.AddWithValue("checkout",checkoutId);update.Parameters.AddWithValue("valor",cents??0);
+        if(await update.ExecuteNonQueryAsync()==0)
         {
-            processed.Parameters.AddWithValue("id",stripeEvent.Id);
-            if(await processed.ExecuteNonQueryAsync()==0) return Ok();
+            await using var check=new NpgsqlCommand(@"SELECT status FROM pagamentos_agendamento_asaas WHERE recebedor_usuario_fk=@r
+                AND asaas_conta_id=@conta AND asaas_checkout_id=@checkout",conn,tx);
+            check.Parameters.AddWithValue("r",recebedor);check.Parameters.AddWithValue("conta",accountId);check.Parameters.AddWithValue("checkout",checkoutId);
+            var status=await check.ExecuteScalarAsync() as string;
+            // Retentar eventos ainda não conciliados; nunca substituir PAGO por expiração/cancelamento.
+            if(status!="PAGO") return Conflict();
         }
-        await using(var update=new NpgsqlCommand(@"
-          UPDATE PAGAMENTOS_AGENDAMENTO SET
-            STATUS=CASE WHEN @pago THEN 'PAGO' ELSE 'FALHOU' END,
-            STRIPE_PAYMENT_INTENT_ID=@intent,
-            ATUALIZADO_EM=NOW()
-          WHERE AGENDAMENTO_FK=@agendamento
-            AND STRIPE_SESSION_ID=@session
-            AND METODO='ONLINE' AND STATUS='PENDENTE'
-            AND VALOR_CENTAVOS=@valor",conn,tx))
-        {
-            update.Parameters.AddWithValue("pago",paid);
-            update.Parameters.AddWithValue("intent",(object?)session.PaymentIntentId ?? DBNull.Value);
-            update.Parameters.AddWithValue("agendamento",agendamentoId);
-            update.Parameters.AddWithValue("session",session.Id);
-            update.Parameters.AddWithValue("valor",session.AmountTotal ?? 0L);
-            var updated=await update.ExecuteNonQueryAsync();
-            if(updated!=1)
-                _logger.LogWarning("Evento Stripe sem pagamento pendente correspondente. EventId={EventId}",stripeEvent.Id);
-        }
-        await tx.CommitAsync();
-        return Ok();
+        await tx.CommitAsync();return Ok();
     }
 }

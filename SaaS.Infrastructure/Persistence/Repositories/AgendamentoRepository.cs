@@ -667,10 +667,10 @@ namespace SaaS.Infrastructure.Persistence.Repositories
                     'Nome', PU.NOME_USUARIO, 'FotoPerfil', PU.FOTO_PERFIL))) AS PROFISSIONAIS,
                     CU.NOME_USUARIO AS CLIENTE_NOME,
                     CU.FOTO_PERFIL AS CLIENTE_FOTO_PERFIL,
-                    (SELECT P.METODO FROM PAGAMENTOS_AGENDAMENTO P
+                    (SELECT P.METODO FROM PAGAMENTOS_AGENDAMENTO_ASAAS P
                      WHERE P.AGENDAMENTO_FK = A.ID_AGENDAMENTO
                      LIMIT 1) AS METODO_PAGAMENTO,
-                    (SELECT P.STATUS FROM PAGAMENTOS_AGENDAMENTO P
+                    (SELECT P.STATUS FROM PAGAMENTOS_AGENDAMENTO_ASAAS P
                      WHERE P.AGENDAMENTO_FK = A.ID_AGENDAMENTO
                      LIMIT 1) AS STATUS_PAGAMENTO
                 FROM AGENDAMENTOS A
