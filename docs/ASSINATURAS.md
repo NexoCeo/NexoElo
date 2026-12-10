@@ -28,6 +28,13 @@ Configure o endpoint de webhook em `https://nexoelo.onrender.com/api/Assinatura/
 
 O portal Stripe precisa permitir atualizações de assinatura, caso deseje que o cliente troque planos por ele. A atualização do plano somente é reconhecida após o webhook assinado.
 
+## Diagnóstico de checkout
+
+- O erro `Preco Stripe do plano nao configurado` indica variável ausente no servidor. O log passa a informar o nome exato da variável, sem registrar seu valor.
+- O checkout e as trocas validam o preço na Stripe: ativo, em BRL, recorrente a cada mês e igual ao valor comercial acima. Um ID de produto, preço duplicado entre planos ou valor diferente é rejeitado antes da cobrança.
+- Não utilize um preço antigo para novos checkouts como fallback. Mantenha o preço histórico apenas nas chaves legadas.
+- Configure também URLs válidas de produção (não localhost), por exemplo `Stripe__SuccessUrl=https://nexoelo.nexoceo.com.br/planos?assinatura=sucesso`, `Stripe__CancelUrl=https://nexoelo.nexoceo.com.br/planos?assinatura=cancelada`, `Stripe__PortalReturnUrl=https://nexoelo.nexoceo.com.br/planos`. A rota pública /planos existe no frontend. O retorno não comprova pagamento; o webhook confirma o estado.
+
 ## Observações operacionais
 
 - `GET /api/Assinatura/minha` retorna o plano e os limites calculados pela API autenticada.

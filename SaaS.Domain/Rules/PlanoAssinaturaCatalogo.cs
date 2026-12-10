@@ -18,6 +18,14 @@ public static class PlanoAssinaturaCatalogo
         var atual => atual
     };
 
+    public static long PrecoMensalCentavos(string plano) => plano switch
+    {
+        "ESSENCIAL" => 5990,
+        "INTERMEDIARIO" => 14990,
+        "PREMIUM" => 24990,
+        _ => throw new ArgumentException("Plano invalido.", nameof(plano))
+    };
+
     public static string? ResolverPreco(string? priceId, Func<string, string?> configuracao)
     {
         if (string.IsNullOrWhiteSpace(priceId)) return null;

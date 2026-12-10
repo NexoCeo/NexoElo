@@ -30,7 +30,7 @@ namespace SaaS.Infrastructure.Services
             var plano = PlanoAssinaturaCatalogo.Normalizar(model.Plano);
             if (plano is not ("ESSENCIAL" or "INTERMEDIARIO" or "PREMIUM"))
                 throw new ArgumentException("Selecione um plano valido: ESSENCIAL, INTERMEDIARIO ou PREMIUM.");
-            var priceId = ObterConfiguracao($"Stripe:Prices:{plano}", "Preco Stripe do plano nao configurado.");
+            var priceId = ObterPrecoConfigurado(plano);
             var successUrl = ObterConfiguracao("Stripe:SuccessUrl", "SuccessUrl da Stripe não configurada.");
             var cancelUrl = ObterConfiguracao("Stripe:CancelUrl", "CancelUrl da Stripe não configurada.");
 
@@ -46,6 +46,7 @@ namespace SaaS.Infrastructure.Services
 
             try
             {
+                await ValidarPrecoStripeAsync(plano, priceId);
                 return await CriarCheckoutReservadoAsync(usuario, priceId, successUrl, cancelUrl);
             }
             catch
@@ -137,8 +138,7 @@ namespace SaaS.Infrastructure.Services
             if (planoNormalizado is not ("ESSENCIAL" or "INTERMEDIARIO" or "PREMIUM"))
                 throw new ArgumentException("Plano invalido.");
 
-            var precoDestino = ObterConfiguracao($"Stripe:Prices:{planoNormalizado}",
-                "Preco Stripe do plano nao configurado.");
+            var precoDestino = ObterPrecoConfigurado(planoNormalizado);
             var usuario = await _assinaturaRepository.ObterAssinaturaUsuario(usuarioId)
                 ?? throw new KeyNotFoundException("Usuario nao encontrado.");
 
@@ -163,6 +163,8 @@ namespace SaaS.Infrastructure.Services
 
             if (item.Price?.Id == precoDestino)
                 throw new InvalidOperationException("Este ja e o plano atual.");
+
+            await ValidarPrecoStripeAsync(planoNormalizado, precoDestino);
 
             // Sem cobranca proporcional imediata. O novo valor passa a valer na
             // proxima renovacao, enquanto os recursos mudam apos confirmacao Stripe.
@@ -398,12 +400,32 @@ namespace SaaS.Infrastructure.Services
             };
         }
 
+        private string ObterPrecoConfigurado(string plano)
+        {
+            var chave = $"Stripe:Prices:{plano}";
+            var priceId = ObterConfiguracao(chave, "Preco Stripe do plano nao configurado.").Trim();
+            if (!priceId.StartsWith("price_", StringComparison.Ordinal) || priceId.Length <= 6)
+                throw new InvalidOperationException($"Configure {chave.Replace(":", "__")} com um ID de preco (price_...), nao de produto.");
+            if (PlanoAssinaturaCatalogo.ResolverPreco(priceId, k => _configuration[k]) != plano)
+                throw new InvalidOperationException($"Configuracao ambigua do preco do plano {plano}. Confira {chave.Replace(":", "__")} e os IDs legados.");
+            return priceId;
+        }
+
+        private async Task ValidarPrecoStripeAsync(string plano, string priceId)
+        {
+            var preco = await new PriceService(Client).GetAsync(priceId);
+            if (!preco.Active || !string.Equals(preco.Currency, "brl", StringComparison.OrdinalIgnoreCase)
+                || preco.Recurring?.Interval != "month" || preco.Recurring?.IntervalCount != 1
+                || preco.UnitAmount != PlanoAssinaturaCatalogo.PrecoMensalCentavos(plano))
+                throw new InvalidOperationException($"Preco incorreto para {plano}. Confira Stripe__Prices__{plano}: deve ser ativo, recorrente mensal, em BRL e no valor do plano.");
+        }
+
         private string ObterConfiguracao(string chaveConfiguracao, string mensagemErro)
         {
             var valor = _configuration[chaveConfiguracao];
 
             if (string.IsNullOrWhiteSpace(valor))
-                throw new InvalidOperationException(mensagemErro);
+                throw new InvalidOperationException($"{mensagemErro} Variavel ausente: {chaveConfiguracao.Replace(":", "__")}.");
 
             return valor;
         }
