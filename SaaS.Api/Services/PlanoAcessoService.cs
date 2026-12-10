@@ -1,6 +1,7 @@
 using Npgsql;
 using SaaS.Application.Interfaces.Repositories;
 using SaaS.Domain.Enums;
+using SaaS.Domain.Rules;
 
 namespace SaaS.Api.Services;
 
@@ -29,9 +30,9 @@ public sealed class PlanoAcessoService
         var planoPago = pago ? ResolverPlano(registro.StripePriceId) : "SEM_PLANO";
         if (pago && planoPago != "SEM_PLANO")
             return new PlanoAcesso(
-                planoPago, true, planoPago is "INTERMEDIARIO" or "AVANCADO",
-                planoPago switch { "BASICO" => 4, "INTERMEDIARIO" => 8, _ => int.MaxValue },
-                planoPago switch { "BASICO" => 2, "INTERMEDIARIO" => 4, _ => int.MaxValue },
+                planoPago, true, planoPago is "INTERMEDIARIO" or "PREMIUM",
+                planoPago switch { "ESSENCIAL" => 4, "INTERMEDIARIO" => 8, _ => int.MaxValue },
+                planoPago switch { "ESSENCIAL" => 2, "INTERMEDIARIO" => 4, _ => int.MaxValue },
                 registro.DataFimAssinatura, registro.Status.ToString());
 
         // O teste comeca no cadastro e nao exige checkout. Uma assinatura Stripe
@@ -108,8 +109,8 @@ public sealed class PlanoAcessoService
         List<int>? servicos, List<int>? profissionais)
     {
         await VerificarPersistenciaAsync();
-        var limiteS = plano switch { "BASICO" => 4, "INTERMEDIARIO" => 8, _ => int.MaxValue };
-        var limiteP = plano switch { "BASICO" => 2, "INTERMEDIARIO" => 4, _ => int.MaxValue };
+        var limiteS = plano switch { "ESSENCIAL" => 4, "INTERMEDIARIO" => 8, _ => int.MaxValue };
+        var limiteP = plano switch { "ESSENCIAL" => 2, "INTERMEDIARIO" => 4, _ => int.MaxValue };
         var itens = await ListarRecursosAsync(usuarioId, empresa);
         Validar(itens.Where(x=>x.Tipo=="SERVICO").Select(x=>x.Id).ToList(),servicos,limiteS,"servicos");
         Validar(itens.Where(x=>x.Tipo=="PROFISSIONAL").Select(x=>x.Id).ToList(),profissionais,limiteP,"profissionais");
@@ -132,8 +133,8 @@ public sealed class PlanoAcessoService
         List<int>? servicos, List<int>? profissionais)
     {
         var itens = await ListarRecursosAsync(usuarioId,empresa);
-        var limiteS = plano switch { "BASICO" => 4, "INTERMEDIARIO" => 8, _ => int.MaxValue };
-        var limiteP = plano switch { "BASICO" => 2, "INTERMEDIARIO" => 4, _ => int.MaxValue };
+        var limiteS = plano switch { "ESSENCIAL" => 4, "INTERMEDIARIO" => 8, _ => int.MaxValue };
+        var limiteP = plano switch { "ESSENCIAL" => 2, "INTERMEDIARIO" => 4, _ => int.MaxValue };
         await using var conn = new NpgsqlConnection(_config.GetConnectionString("DefaultConnection"));
         await conn.OpenAsync();
         await using var tx = await conn.BeginTransactionAsync();
@@ -182,14 +183,8 @@ public sealed class PlanoAcessoService
         return Convert.ToBoolean(await cmd.ExecuteScalarAsync());
     }
 
-    private string ResolverPlano(string? priceId)
-    {
-        if (string.IsNullOrWhiteSpace(priceId)) return "SEM_PLANO";
-        foreach (var plano in new[] { "BASICO", "INTERMEDIARIO", "AVANCADO" })
-            if (string.Equals(_config[$"Stripe:Prices:{plano}"], priceId, StringComparison.Ordinal))
-                return plano;
-        return "SEM_PLANO";
-    }
+    private string ResolverPlano(string? priceId) =>
+        PlanoAssinaturaCatalogo.ResolverPreco(priceId, chave => _config[chave]) ?? "SEM_PLANO";
 
     public async Task<int> ContarServicosAsync(int usuarioId)
     {

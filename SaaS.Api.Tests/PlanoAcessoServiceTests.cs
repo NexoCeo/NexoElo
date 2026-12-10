@@ -16,9 +16,12 @@ public class PlanoAcessoServiceTests
         repo.Setup(x => x.ObterAssinaturaUsuario(assinatura.UsuarioId)).ReturnsAsync(assinatura);
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["Stripe:Prices:BASICO"] = "price_basic",
+            ["Stripe:Prices:ESSENCIAL"] = "price_basic",
             ["Stripe:Prices:INTERMEDIARIO"] = "price_mid",
-            ["Stripe:Prices:AVANCADO"] = "price_advanced"
+            ["Stripe:Prices:PREMIUM"] = "price_advanced",
+            ["Stripe:Prices:BASICO"] = "price_legacy_basic",
+            ["Stripe:LegacyPrices:INTERMEDIARIO"] = "price_legacy_mid",
+            ["Stripe:Prices:AVANCADO"] = "price_legacy_advanced"
         }).Build();
         return new PlanoAcessoService(repo.Object, config);
     }
@@ -50,9 +53,12 @@ public class PlanoAcessoServiceTests
     }
 
     [Theory]
-    [InlineData("price_basic", "BASICO", 4, 2, false)]
+    [InlineData("price_basic", "ESSENCIAL", 4, 2, false)]
     [InlineData("price_mid", "INTERMEDIARIO", 8, 4, true)]
-    [InlineData("price_advanced", "AVANCADO", int.MaxValue, int.MaxValue, true)]
+    [InlineData("price_advanced", "PREMIUM", int.MaxValue, int.MaxValue, true)]
+    [InlineData("price_legacy_basic", "ESSENCIAL", 4, 2, false)]
+    [InlineData("price_legacy_mid", "INTERMEDIARIO", 8, 4, true)]
+    [InlineData("price_legacy_advanced", "PREMIUM", int.MaxValue, int.MaxValue, true)]
     public async Task AssinaturaPagaDefineLimites(string price, string plano, int servicos, int profissionais, bool relatorios)
     {
         var service = Criar(new UsuarioAssinaturaInfoModel {
@@ -65,6 +71,19 @@ public class PlanoAcessoServiceTests
         Assert.Equal(servicos, acesso.LimiteServicos);
         Assert.Equal(profissionais, acesso.LimiteProfissionais);
         Assert.Equal(relatorios, acesso.RelatoriosLiberados);
+    }
+
+    [Fact]
+    public async Task PrecoDesconhecidoNaoLiberaAcesso()
+    {
+        var service = Criar(new UsuarioAssinaturaInfoModel {
+            UsuarioId = 1, Status = StatusAssinatura.ATIVA,
+            StripePriceId = "price_unknown", StripeSubscriptionId = "sub_unknown",
+            DataFimAssinatura = DateTime.UtcNow.AddDays(12)
+        });
+        var acesso = await service.ConsultarAsync(1);
+        Assert.Equal("SEM_PLANO", acesso.Plano);
+        Assert.False(acesso.AcessoAtivo);
     }
 
     [Fact]
