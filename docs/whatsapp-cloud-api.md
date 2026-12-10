@@ -33,7 +33,7 @@ $rng.Dispose()
 
 - Não há envio de templates, worker/outbox de agendamento, catálogo de templates aprovados, nem campanhas. As preferências salvas ainda não desencadeiam mensagens.
 - Campos de métricas retornam zero até a agregação ser implementada; não são indicadores de consumo real ou preços Meta.
-- O módulo não comprova faturamento direto por estabelecimento, verificação empresarial, elegibilidade de coexistência de número nem assinatura de webhook por WABA.
+- O módulo não comprova faturamento direto por estabelecimento, verificação empresarial, elegibilidade de coexistência de número nem sincronização completa da coexistência (a assinatura por conta é solicitada no cadastro).
 - Revogar o token na Meta e excluir o vínculo remoto exige fluxo separado; hoje desconectar remove apenas a conexão armazenada no NexoElo.
 - Antes de produção: testes reais com WABA e número autorizados, regras de consentimento, tratamento de duplicidade de signup e revalidação de tokens.
 - Implementações e migration não passaram por build/integration tests neste ambiente.
@@ -41,3 +41,10 @@ $rng.Dispose()
 ## Franquia mensal de tokens
 
 Aplicar também `database/migrations/20261210_whatsapp_tokens.sql`. Intermediário ativo: 1.000 tokens; Premium ativo: 2.200. Essencial, teste gratuito e assinatura inativa: zero. Apenas EMPRESA/AUTONOMO autenticados acessam o módulo; pagamentos continuam independentes. O saldo é calculado no servidor a partir da assinatura vigente e do livro de consumo por titular e mês civil (America/Sao_Paulo). Não acumula entre meses; troca de plano no mesmo mês não apaga consumo. Desconectar a conta também não apaga consumo. O livro ainda não recebe lançamentos: disparos seguem desabilitados até definir o custo em tokens por categoria, faturamento Meta e implementar o worker com reserva atômica/idempotência. Não há equivalência presumida entre tokens e mensagens ou cobertura de tarifas Meta.
+
+## Coexistência (Embedded Signup v5)
+O frontend lança ES v5, com onboarding de números do WhatsApp Business app habilitado por padrão, e aceita FINISH e FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING. A API recebe messaging_account_ids (ou waba_id legado), valida o número com o token autorizado, verifica is_on_biz_app/platform_type na coexistência e inscreve o aplicativo na conta de mensagens. Nenhum /register ou /deregister é executado em números do app. Não é necessário novo SQL para o vínculo. O status conectado representa vínculo autorizado salvo, não prontidão para envios. O fluxo de novos números continua sem registro final /register nesta etapa incremental.
+
+Na Meta, confirmar que a configuração de Login para Empresas inclui WhatsApp e permite coexistência, permissões avançadas e acesso de Tech Provider. O número precisa ser elegível e estar no WhatsApp Business app (não no WhatsApp pessoal). Habilitar os campos account_update, history, smb_app_state_sync e smb_message_echoes além de messages. **Ainda não há ingestão/sincronização completa de contatos, histórico e ecos de mensagens, nem tratamento de offboarding remoto.** Meta exige sincronização em até 24 horas após onboarding; usar apenas testes controlados até completar esse pipeline e os requisitos de privacidade/consentimento. Se a janela expirar, poderá ser necessário desconectar pela opção Business Platform do app e refazer o cadastro. Não importar histórico ou enviar mensagens automaticamente nesta etapa.
+
+Referências: https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/version-5/ e https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users/.
