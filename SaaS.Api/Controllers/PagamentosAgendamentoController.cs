@@ -36,7 +36,7 @@ public sealed class PagamentosAgendamentoController : ControllerBase
     {
         // Reutiliza somente a origem pública do frontend já autorizada no CORS.
         // Nunca utilize diretamente uma origem fornecida pelo cliente (Origin/Referer),
-        // pois as URLs de retorno são transmitidas à Stripe.
+        // pois as URLs de retorno são transmitidas ao Asaas.
         var origins = _config.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
         var found = origins
             .Select(value => value?.Trim().TrimEnd('/'))
@@ -52,9 +52,6 @@ public sealed class PagamentosAgendamentoController : ControllerBase
 
         return found[0]!;
     }
-
-    private string Required(string name) => !string.IsNullOrWhiteSpace(_config[name])
-        ? _config[name]! : throw new InvalidOperationException("Configuração ausente: " + name);
 
     private async Task<NpgsqlConnection> OpenAsync()
     {
