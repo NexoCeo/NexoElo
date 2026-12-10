@@ -30,6 +30,9 @@ namespace SaaS.Domain.Models
         [Column("STRIPE_PRICE_ID")]
         public string? StripePriceId { get; set; }
 
+        [Column("PLANO_ASSINATURA")]
+        public string? Plano { get; set; }
+
         [Column("DATA_CRIACAO_ASSINATURA")]
         public DateTime DataCriacao { get; set; }
 

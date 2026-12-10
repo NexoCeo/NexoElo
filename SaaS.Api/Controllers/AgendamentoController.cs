@@ -385,7 +385,7 @@ namespace SaaS.Api.Controllers
                 return BadRequest(new { erro = "Periodo ou profissional invalido." });
             if (_planos == null) return StatusCode(503);
             var acesso = await _planos.ConsultarAsync(usuarioId);
-            if (!acesso.AcessoAtivo || acesso.Plano is not ("GRATIS" or "AVANCADO")) return Forbid();
+            if (!acesso.AcessoAtivo || acesso.Plano is not ("GRATIS" or "PREMIUM")) return Forbid();
             if (User.IsInRole("AUTONOMO") && profissionalId.HasValue && profissionalId.Value != usuarioId)
                 return Forbid();
 

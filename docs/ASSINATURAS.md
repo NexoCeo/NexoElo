@@ -5,9 +5,9 @@
 | Plano | Preço mensal | Serviços | Profissionais | Relatórios |
 | --- | ---: | ---: | ---: | --- |
 | Grátis (30 dias) | R$ 0 | Ilimitados | Ilimitados | Sim |
-| Básico | R$ 29,99 | 4 | 2 | Não |
-| Intermediário | R$ 49,99 | 8 | 4 | Sim |
-| Avançado | R$ 99,99 | Ilimitados | Ilimitados | Sim |
+| Essencial | R$ 59,90 | 4 | 2 | Não |
+| Profissional | R$ 149,90 | 8 | 4 | Sim |
+| Premium | R$ 249,90 | Ilimitados | Ilimitados | Sim |
 
 O período gratuito é calculado a partir de `USUARIOS.DATA_CRIACAO_USUARIO`, sem solicitar cartão. Somente EMPRESA e AUTONOMO precisam de assinatura individual.
 
@@ -31,7 +31,7 @@ O portal Stripe precisa permitir atualizações de assinatura, caso deseje que o
 ## Observações operacionais
 
 - `GET /api/Assinatura/minha` retorna o plano e os limites calculados pela API autenticada.
-- `POST /api/Assinatura/checkout` recebe `{ "UsuarioId": 1, "Plano": "BASICO" }` (ou INTERMEDIARIO/AVANCADO). O valor enviado pelo cliente não determina o preço; a API usa os IDs configurados no servidor.
+- `POST /api/Assinatura/checkout` recebe `{ "UsuarioId": 1, "Plano": "ESSENCIAL" }` (ou PROFISSIONAL/PREMIUM). O valor enviado pelo cliente não determina o preço; a API usa os IDs configurados no servidor.
 - O bloqueio de alterações operacionais é aplicado no backend, além do bloqueio visual no React.
 - O registro de serviços e a aprovação de profissionais são restringidos pelos limites do plano.
 - Os registros existentes **não são excluídos** ao reduzir o plano. A seleção explícita de recursos ativos e a suspensão dos excedentes continuam pendentes, exigindo tratamento conjunto de persistência e disponibilidade pública.
@@ -40,7 +40,11 @@ O portal Stripe precisa permitir atualizações de assinatura, caso deseje que o
 
 ## Compatibilidade
 
-Assinaturas antigas cujo `STRIPE_PRICE_ID` não corresponda a um dos três IDs configurados serão classificadas como `SEM_PLANO`. Faça o mapeamento/migração de clientes antigos antes de habilitar cobrança para a base de produção.
+Antes do deploy, aplique `database/migrations/20261209_nomenclatura_assinaturas.sql` no Neon. Ela adiciona `ASSINATURAS.PLANO_ASSINATURA` (ESSENCIAL, PROFISSIONAL ou PREMIUM); os webhooks e a alteração de plano persistem o nome a partir do ID de preço real, sem confiar no navegador. A autorização continua resolvendo o plano pelo Stripe Price ID e status; a coluna é descritiva, não concede acesso. GRATIS e SEM_PLANO são estados calculados e não são planos pagos persistidos.
+
+Preserve temporariamente as variáveis antigas `Stripe__Prices__BASICO`, `Stripe__Prices__INTERMEDIARIO`, `Stripe__Prices__AVANCADO` com os IDs antigos, caso existam assinantes nesses preços. Elas servem apenas para reconhecer assinaturas anteriores; novos checkouts e trocas exigem as novas variáveis. Não altere nem substitua os IDs de preços já vinculados a assinaturas no banco. Se houver múltiplos preços históricos, mantenha o mapeamento correspondente antes de implantar. IDs não reconhecidos não liberam acesso. Preços antigos não são alterados automaticamente na Stripe.
+
+Para preencher a coluna de assinaturas existentes, execute o bloco de backfill comentado na migração, substituindo os IDs pelos valores reais do Render (inclua os preços legados existentes). Sem essa etapa, registros anteriores permanecem nulos até nova sincronização. Faça backup e valide os registros antes do deploy. Implante frontend e backend em conjunto, evitando disponibilizar checkout durante a transição. Atualize também os preços autorizados do Customer Portal, caso esteja habilitado.
 
 ## Downgrade: selecao nao destrutiva de recursos
 

@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Configuration;
 using SaaS.Domain.Models;
 using SaaS.Domain.Enums;
+using SaaS.Domain.Rules;
 using SaaS.Application.Interfaces.Repositories;
 using Npgsql;
 
@@ -9,9 +10,11 @@ namespace SaaS.Infrastructure.Persistence.Repositories
     public class AssinaturaRepository : IAssinaturaRepository
     {
         private readonly string _connectionString;
+        private readonly IConfiguration _configuration;
 
         public AssinaturaRepository(IConfiguration configuration)
         {
+            _configuration = configuration;
             _connectionString = configuration.GetConnectionString("DefaultConnection")
                 ?? throw new ArgumentNullException(nameof(configuration), "Connection string nao pode ser nula.");
         }
@@ -142,6 +145,7 @@ namespace SaaS.Infrastructure.Persistence.Repositories
                     STRIPE_CUSTOMER_ID,
                     STRIPE_SUBSCRIPTION_ID,
                     STRIPE_PRICE_ID,
+                    PLANO_ASSINATURA,
                     DATA_ALTERACAO_ASSINATURA
                 )
                 SELECT
@@ -151,6 +155,7 @@ namespace SaaS.Infrastructure.Persistence.Repositories
                     @StripeCustomerId,
                     @StripeSubscriptionId,
                     @StripePriceId,
+                    @Plano,
                     CURRENT_TIMESTAMP
                 FROM USUARIOS
                 WHERE ID_USUARIO = @Id
@@ -161,6 +166,7 @@ namespace SaaS.Infrastructure.Persistence.Repositories
                     STRIPE_CUSTOMER_ID = COALESCE(EXCLUDED.STRIPE_CUSTOMER_ID, ASSINATURAS.STRIPE_CUSTOMER_ID),
                     STRIPE_SUBSCRIPTION_ID = COALESCE(EXCLUDED.STRIPE_SUBSCRIPTION_ID, ASSINATURAS.STRIPE_SUBSCRIPTION_ID),
                     STRIPE_PRICE_ID = COALESCE(EXCLUDED.STRIPE_PRICE_ID, ASSINATURAS.STRIPE_PRICE_ID),
+                    PLANO_ASSINATURA = CASE WHEN EXCLUDED.STRIPE_PRICE_ID IS NULL THEN ASSINATURAS.PLANO_ASSINATURA ELSE EXCLUDED.PLANO_ASSINATURA END,
                     DATA_ALTERACAO_ASSINATURA = CURRENT_TIMESTAMP
                 WHERE ASSINATURAS.STRIPE_SUBSCRIPTION_ID IS NULL
                    OR ASSINATURAS.STRIPE_SUBSCRIPTION_ID = EXCLUDED.STRIPE_SUBSCRIPTION_ID
@@ -171,7 +177,9 @@ namespace SaaS.Infrastructure.Persistence.Repositories
             command.Parameters.AddWithValue("@DataFimAssinatura", (object?)dataFimAssinatura ?? DBNull.Value);
             command.Parameters.AddWithValue("@StripeCustomerId", (object?)stripeCustomerId ?? DBNull.Value);
             command.Parameters.AddWithValue("@StripeSubscriptionId", (object?)stripeSubscriptionId ?? DBNull.Value);
-            command.Parameters.AddWithValue("@StripePriceId", (object?)stripePriceId ?? DBNull.Value);
+            command.Parameters.AddWithValue("@StripePriceId", NpgsqlTypes.NpgsqlDbType.Varchar, (object?)stripePriceId ?? DBNull.Value);
+            command.Parameters.AddWithValue("@Plano", NpgsqlTypes.NpgsqlDbType.Varchar,
+                (object?)PlanoAssinaturaCatalogo.ResolverPreco(stripePriceId, chave => _configuration[chave]) ?? DBNull.Value);
             command.Parameters.AddWithValue("@Id", usuarioId);
 
             var affected = await command.ExecuteNonQueryAsync();
@@ -194,6 +202,7 @@ namespace SaaS.Infrastructure.Persistence.Repositories
                     DATA_FIM_ASSINATURA = @DataFimAssinatura,
                     STRIPE_CUSTOMER_ID = COALESCE(@StripeCustomerId, STRIPE_CUSTOMER_ID),
                     STRIPE_PRICE_ID = COALESCE(@StripePriceId, STRIPE_PRICE_ID),
+                    PLANO_ASSINATURA = CASE WHEN @StripePriceId IS NULL THEN PLANO_ASSINATURA ELSE @Plano END,
                     DATA_ALTERACAO_ASSINATURA = CURRENT_TIMESTAMP
                 WHERE STRIPE_SUBSCRIPTION_ID = @StripeSubscriptionId";
 
@@ -201,7 +210,9 @@ namespace SaaS.Infrastructure.Persistence.Repositories
             command.Parameters.AddWithValue("@Status", status.ToDatabaseValue());
             command.Parameters.AddWithValue("@DataFimAssinatura", (object?)dataFimAssinatura ?? DBNull.Value);
             command.Parameters.AddWithValue("@StripeCustomerId", (object?)stripeCustomerId ?? DBNull.Value);
-            command.Parameters.AddWithValue("@StripePriceId", (object?)stripePriceId ?? DBNull.Value);
+            command.Parameters.AddWithValue("@StripePriceId", NpgsqlTypes.NpgsqlDbType.Varchar, (object?)stripePriceId ?? DBNull.Value);
+            command.Parameters.AddWithValue("@Plano", NpgsqlTypes.NpgsqlDbType.Varchar,
+                (object?)PlanoAssinaturaCatalogo.ResolverPreco(stripePriceId, chave => _configuration[chave]) ?? DBNull.Value);
             command.Parameters.AddWithValue("@StripeSubscriptionId", stripeSubscriptionId);
 
             var affected = await command.ExecuteNonQueryAsync();

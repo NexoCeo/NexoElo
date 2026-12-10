@@ -27,8 +27,8 @@ namespace SaaS.Infrastructure.Services
                 throw new ArgumentException("UsuarioId inválido.");
 
             var plano = model.Plano?.Trim().ToUpperInvariant();
-            if (plano is not ("BASICO" or "INTERMEDIARIO" or "AVANCADO"))
-                throw new ArgumentException("Selecione um plano valido: BASICO, INTERMEDIARIO ou AVANCADO.");
+            if (plano is not ("ESSENCIAL" or "PROFISSIONAL" or "PREMIUM"))
+                throw new ArgumentException("Selecione um plano valido: ESSENCIAL, PROFISSIONAL ou PREMIUM.");
             var priceId = ObterConfiguracao($"Stripe:Prices:{plano}", "Preco Stripe do plano nao configurado.");
             var successUrl = ObterConfiguracao("Stripe:SuccessUrl", "SuccessUrl da Stripe não configurada.");
             var cancelUrl = ObterConfiguracao("Stripe:CancelUrl", "CancelUrl da Stripe não configurada.");
@@ -133,7 +133,7 @@ namespace SaaS.Infrastructure.Services
                 throw new ArgumentException("Usuario invalido.");
 
             var planoNormalizado = plano?.Trim().ToUpperInvariant();
-            if (planoNormalizado is not ("BASICO" or "INTERMEDIARIO" or "AVANCADO"))
+            if (planoNormalizado is not ("ESSENCIAL" or "PROFISSIONAL" or "PREMIUM"))
                 throw new ArgumentException("Plano invalido.");
 
             var precoDestino = ObterConfiguracao($"Stripe:Prices:{planoNormalizado}",

@@ -139,7 +139,7 @@ namespace SaaS.Api.Controllers
         {
             if (!User.EhProprioUsuario(model.UsuarioId)) return Forbid();
             var atual = await _planos.ConsultarAsync(model.UsuarioId);
-            if (!atual.AcessoAtivo || atual.Plano is not ("BASICO" or "INTERMEDIARIO" or "AVANCADO"))
+            if (!atual.AcessoAtivo || atual.Plano is not ("ESSENCIAL" or "PROFISSIONAL" or "PREMIUM"))
                 return Conflict(new { Erro = "Assinatura ativa obrigatoria para regularizar recursos." });
             try
             {
@@ -165,7 +165,7 @@ namespace SaaS.Api.Controllers
             try
             {
                 var plano = model.Plano?.Trim().ToUpperInvariant() ?? "";
-                if (plano is not ("BASICO" or "INTERMEDIARIO" or "AVANCADO"))
+                if (plano is not ("ESSENCIAL" or "PROFISSIONAL" or "PREMIUM"))
                     return BadRequest(new { Erro = "Plano invalido." });
                 await _planos.ValidarSelecaoAsync(model.UsuarioId, User.IsInRole("EMPRESA"), plano,
                     model.ServicosAtivos, model.ProfissionaisAtivos);

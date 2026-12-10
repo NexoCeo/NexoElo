@@ -51,7 +51,7 @@ public sealed class RelatoriosController : ControllerBase
         {
             var acesso = await _planos.ConsultarAsync(usuarioId);
             if (!acesso.AcessoAtivo || !acesso.RelatoriosLiberados)
-                return StatusCode(403, new { erro = "Relatórios disponíveis a partir do plano Intermediário." });
+                return StatusCode(403, new { erro = "Relatórios disponíveis a partir do plano Profissional." });
         }
 
         if (!TipoRelatorioExtensions.TryFromRoute(tipo, out var tipoRelatorio))

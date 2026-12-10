@@ -27,9 +27,9 @@ public sealed class WhatsappBusinessController : ControllerBase
     {
         if(!User.TryGetUsuarioId(out var id)) return null;
         var access=await _planos.ConsultarAsync(id);
-        return access.AcessoAtivo && access.Plano=="AVANCADO" ? id : null;
+        return access.AcessoAtivo && access.Plano=="PREMIUM" ? id : null;
     }
-    private IActionResult Denied()=>StatusCode(403,new {erro="Recurso exclusivo do plano Avancado ativo."});
+    private IActionResult Denied()=>StatusCode(403,new {erro="Recurso exclusivo do plano Premium ativo."});
 
     [HttpGet("status")]
     public async Task<IActionResult> Status()
