@@ -30,7 +30,8 @@ namespace SaaS.Infrastructure.Persistence.Repositories
                 U.DATA_ALTERACAO_USUARIO,
                 U.CIDADE_FK,
                 E.NOME_FANTASIA,
-                U.CPF_CNPJ
+                CASE WHEN to_jsonb(U) ? 'cpf_cnpj' THEN to_jsonb(U)->>'cpf_cnpj'
+                     ELSE to_jsonb(E)->>'cnpj_empresa' END AS CPF_CNPJ
             FROM USUARIOS U
             LEFT JOIN ASSINATURAS A ON A.USUARIO_FK = U.ID_USUARIO
             LEFT JOIN EMPRESAS E ON E.USUARIO_FK = U.ID_USUARIO";
