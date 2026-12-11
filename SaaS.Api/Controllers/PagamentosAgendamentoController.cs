@@ -742,8 +742,8 @@ public sealed class PagamentosAgendamentoController : ControllerBase
         var frontend=FrontendBaseUrl();
         // REST explícito: SDK instalado não expõe PaymentMethodTypes.
         var form=new Dictionary<string,string>{
-            ["mode"]="payment",["success_url"]=frontend+"/cliente-final/home?pagamento=retorno",
-            ["cancel_url"]=frontend+"/cliente-final/home?pagamento=cancelado",
+            ["mode"]="payment",["success_url"]=frontend+"/cliente-final/home",
+            ["cancel_url"]=frontend+"/cliente-final/home",
             ["client_reference_id"]=id.ToString(),["metadata[agendamento_id]"]=id.ToString(),
             ["metadata[recebedor_id]"]=a.RecebedorId.ToString(),
             ["payment_method_types[0]"]=meio=="PIX"?"pix":"card",
