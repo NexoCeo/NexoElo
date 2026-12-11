@@ -35,7 +35,7 @@ public sealed class PagamentosAgendamentoController : ControllerBase
         int TarifaCartaoBps = 399, long TarifaCartaoFixaCentavos = 39,
         int TarifaPixBps = 119, long TarifaPixCentavos = 0, bool PixDisponivel = false, bool CartaoDisponivel = false);
     public sealed record CheckoutRequest(string? Meio, long? TotalEsperadoCentavos = null);
-    public sealed record ConectarRequest(string? TipoPessoa = null);
+    public sealed record ConectarRequest(string? TipoPessoa = null, bool AutorizaDados = false);
     private sealed record Cobranca(int AgendamentoId, int RecebedorId, int ClienteId, decimal Valor,
         string StatusAgendamento, string Modalidade, string? ContaStripe);
 
@@ -169,6 +169,21 @@ public sealed class PagamentosAgendamentoController : ControllerBase
         return Ok(await Resposta(modo!,contaSalva));
     }
 
+    // Reutiliza apenas dados do titular autenticado; nunca presume representante,
+    // estrutura societária, endereço residencial, atividade econômica ou aceite dos termos.
+    private async Task<Dictionary<string,object>> DadosConnect(NpgsqlConnection conn,int id,string? tipo)
+    {
+        await using var cmd=new NpgsqlCommand(@"SELECT U.nome_usuario,U.email_usuario,U.telefone_usuario,
+            U.cpf_cnpj,E.nome_fantasia,U.tipo_usuario
+            FROM usuarios U LEFT JOIN empresas E ON E.usuario_fk=U.id_usuario
+            WHERE U.id_usuario=@id AND U.tipo_usuario IN ('EMPRESA','AUTONOMO')",conn);
+        cmd.Parameters.AddWithValue("id",id);
+        await using var rd=await cmd.ExecuteReaderAsync();
+        if(!await rd.ReadAsync())throw new InvalidOperationException("Prestador não encontrado.");
+        string? Get(int col)=>rd.IsDBNull(col)?null:rd.GetString(col).Trim();
+        return StripeConnectPrefill.Criar(Get(0),Get(1),Get(2),Get(3),Get(4),Get(5),tipo);
+    }
+
     [HttpPost("conectar-stripe")]
     [Authorize(Roles = "EMPRESA,AUTONOMO")]
     [TypeFilter(typeof(PagamentosPlanoFilter))]
@@ -177,7 +192,7 @@ public sealed class PagamentosAgendamentoController : ControllerBase
         if (!User.TryGetUsuarioId(out var id)) return Unauthorized();
         if(!ConnectHabilitado)return StatusCode(503,new {erro="Stripe Connect ainda não habilitado pela plataforma."});
         // Validar a URL antes de criar qualquer recurso na Stripe.
-        var frontend = FrontendBaseUrl();
+        _ = FrontendBaseUrl();
         await using var conn = await OpenAsync();
         var (_, accountId) = await LerConfig(conn,id);
         if (string.IsNullOrWhiteSpace(accountId))
@@ -191,27 +206,16 @@ public sealed class PagamentosAgendamentoController : ControllerBase
                     new AuthenticationHeaderValue("Bearer", Required("Stripe:SecretKey"));
                 client.DefaultRequestHeaders.Add("Stripe-Version", "2026-10-28.endive");
 
-                var payload = new
-                {
-                    dashboard = "full",
-                    identity = new { country = "br", entity_type = cadastro?.TipoPessoa == "PJ" ? "company" : cadastro?.TipoPessoa == "PF" ? "individual" : User.IsInRole("EMPRESA") ? "company" : "individual" },
-                    configuration = new
-                    {
-                        merchant = new
-                        {
-                            capabilities = new { card_payments = new { requested = true } }
-                        }
-                    },
-                    defaults = new
-                    {
-                        responsibilities = new
-                        {
-                            fees_collector = "stripe",
-                            losses_collector = "stripe"
-                        }
-                    },
-                    metadata = new Dictionary<string, string> { ["nexoelo_recebedor_id"] = id.ToString() }
-                };
+                if(cadastro?.AutorizaDados!=true)return BadRequest(new {erro="Autorize o uso dos dados cadastrais para configurar os recebimentos."});
+                Dictionary<string,object> payload;
+                try{payload=await DadosConnect(conn,id,cadastro.TipoPessoa);}
+                catch(ArgumentException ex){return BadRequest(new {erro=ex.Message});}
+                payload["dashboard"]="full";
+                var capabilities=new Dictionary<string,object>{{"card_payments",new {requested=true}}};
+                if(_config.GetValue<bool>("PagamentoAgendamento:SolicitarPix"))capabilities["pix_payments"]=new {requested=true};
+                payload["configuration"]=new {merchant=new {capabilities}};
+                payload["defaults"]=new {responsibilities=new {fees_collector="stripe",losses_collector="stripe"}};
+                payload["metadata"]=new Dictionary<string,string>{{"nexoelo_recebedor_id",id.ToString()}};
                 using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.stripe.com/v2/core/accounts")
                 {
                     Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
@@ -238,7 +242,7 @@ public sealed class PagamentosAgendamentoController : ControllerBase
                                 var name = field.TryGetProperty("field", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString() : null;
                                 var reason = field.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() : null;
                                 if (!string.IsNullOrWhiteSpace(name))
-                                    camposInvalidos.Add(string.IsNullOrWhiteSpace(reason) ? name! : name + ": " + reason);
+                                    camposInvalidos.Add(name!);
                             }
                         }
                     }
@@ -375,7 +379,7 @@ public sealed class PagamentosAgendamentoController : ControllerBase
                             var reason = field.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String
                                 ? m.GetString() : null;
                             if (!string.IsNullOrWhiteSpace(name))
-                                camposInvalidos.Add(string.IsNullOrWhiteSpace(reason) ? name! : name + ": " + reason);
+                                camposInvalidos.Add(name!);
                         }
                     }
                 }
@@ -578,36 +582,35 @@ public sealed class PagamentosAgendamentoController : ControllerBase
 
         if(request?.TotalEsperadoCentavos is long esperado && esperado!=cents)return PrecoMudou();
         var frontend=FrontendBaseUrl();
-        var options=new SessionCreateOptions {
-            PaymentMethodTypes=new List<string>{meio=="PIX"?"pix":"card"},
-            Mode="payment",
-            SuccessUrl=frontend+"/cliente-final/home?pagamento=retorno",
-            CancelUrl=frontend+"/cliente-final/home?pagamento=cancelado",
-            ClientReferenceId=id.ToString(),
-            Metadata=new Dictionary<string,string> {["agendamento_id"]=id.ToString(),
-                ["recebedor_id"]=a.RecebedorId.ToString()},
-            // Direct charge: a cobrança ocorre na conta Stripe do estabelecimento.
-            // O prestador recebe o total menos a tarifa da Stripe, compensada pelo acréscimo pago pelo cliente.
-            // Nenhum application_fee_amount é cobrado pela NexoCeo.
-            LineItems=new List<SessionLineItemOptions> {
-                new() { Quantity=1, PriceData=new SessionLineItemPriceDataOptions {
-                    Currency="brl",UnitAmount=valorServicoCentavos,
-                    ProductData=new SessionLineItemPriceDataProductDataOptions {
-                        Name="Serviços do agendamento #"+id
-                    }
-                }},
-                new() { Quantity=1, PriceData=new SessionLineItemPriceDataOptions {
-                    Currency="brl",UnitAmount=tarifaCentavos,
-                    ProductData=new SessionLineItemPriceDataProductDataOptions {
-                        Name="Tarifa de processamento Stripe"
-                    }
-                }}
-            }
+        // REST explícito: SDK instalado não expõe PaymentMethodTypes.
+        var form=new Dictionary<string,string>{
+            ["mode"]="payment",["success_url"]=frontend+"/cliente-final/home?pagamento=retorno",
+            ["cancel_url"]=frontend+"/cliente-final/home?pagamento=cancelado",
+            ["client_reference_id"]=id.ToString(),["metadata[agendamento_id]"]=id.ToString(),
+            ["metadata[recebedor_id]"]=a.RecebedorId.ToString(),
+            ["payment_method_types[0]"]=meio=="PIX"?"pix":"card",
+            ["line_items[0][quantity]"]="1",["line_items[0][price_data][currency]"]="brl",
+            ["line_items[0][price_data][unit_amount]"]=valorServicoCentavos.ToString(),
+            ["line_items[0][price_data][product_data][name]"]="Serviços do agendamento #"+id
         };
-        if(tarifaCentavos==0)options.LineItems.RemoveAt(1);
-        var checkout=await new SessionService(StripeClient).CreateAsync(options,
-            new RequestOptions {IdempotencyKey="nexoelo-agendamento-checkout-direct-"+id+"-"+tentativa,
-                StripeAccount=a.ContaStripe});
+        if(tarifaCentavos>0){
+            form["line_items[1][quantity]"]="1";form["line_items[1][price_data][currency]"]="brl";
+            form["line_items[1][price_data][unit_amount]"]=tarifaCentavos.ToString();
+            form["line_items[1][price_data][product_data][name]"]="Tarifa de processamento Stripe";
+        }
+        using var http=new HttpClient{Timeout=TimeSpan.FromSeconds(30)};
+        http.DefaultRequestHeaders.Authorization=new AuthenticationHeaderValue("Bearer",Required("Stripe:SecretKey"));
+        using var req=new HttpRequestMessage(HttpMethod.Post,"https://api.stripe.com/v1/checkout/sessions"){Content=new FormUrlEncodedContent(form)};
+        req.Headers.Add("Stripe-Account",a.ContaStripe!);
+        req.Headers.Add("Idempotency-Key","nexoelo-agendamento-checkout-direct-"+id+"-"+tentativa);
+        using var response=await http.SendAsync(req);
+        if(!response.IsSuccessStatusCode){
+            _logger.LogWarning("Checkout Stripe recusado: {Status}",(int)response.StatusCode);
+            return StatusCode(502,new {erro="A Stripe não confirmou a criação da cobrança. Tente novamente com os mesmos dados."});
+        }
+        using var checkoutDoc=JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var checkoutId=checkoutDoc.RootElement.GetProperty("id").GetString()!;
+        var checkoutUrl=checkoutDoc.RootElement.GetProperty("url").GetString()!;
         await using(var insert=new NpgsqlCommand(@"
           INSERT INTO PAGAMENTOS_AGENDAMENTO_ASAAS
            (AGENDAMENTO_FK,RECEBEDOR_USUARIO_FK,CLIENTE_USUARIO_FK,VALOR_CENTAVOS,VALOR_SERVICO_CENTAVOS,METODO,STATUS,STRIPE_SESSION_ID,PROVEDOR,MEIO_ONLINE,STRIPE_CONTA_ID)
@@ -623,13 +626,13 @@ public sealed class PagamentosAgendamentoController : ControllerBase
             insert.Parameters.AddWithValue("r",a.RecebedorId);
             insert.Parameters.AddWithValue("c",userId);
             insert.Parameters.AddWithValue("v",cents);
-            insert.Parameters.AddWithValue("session",checkout.Id);
+            insert.Parameters.AddWithValue("session",checkoutId);
             insert.Parameters.AddWithValue("servico",valorServicoCentavos);insert.Parameters.AddWithValue("meio",meio);insert.Parameters.AddWithValue("conta",a.ContaStripe!);
             if(await insert.ExecuteNonQueryAsync()!=1)
                 return Conflict(new {erro="Outro pagamento já foi registrado."});
         }
         await transaction.CommitAsync();
-        return Ok(new {url=checkout.Url, valorServico=valorServicoCentavos/100m, tarifa=tarifaCentavos/100m, total=cents/100m});
+        return Ok(new {url=checkoutUrl, valorServico=valorServicoCentavos/100m, tarifa=tarifaCentavos/100m, total=cents/100m});
     }
 
     [HttpGet("pendentes")]
