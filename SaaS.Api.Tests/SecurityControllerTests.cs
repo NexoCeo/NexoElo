@@ -465,13 +465,13 @@ public class SecurityControllerTests
             TipoUsuario = SaaS.Domain.Enums.TipoUsuario.EMPRESA
         });
         repository.Setup(item => item.AtualizarPerfilUsuario(
-            7, "Empresa", "empresa@mail.com", null, null, false, cnpj))
+            7, "Empresa", "empresa@mail.com", null, null, false, DocumentoFiscal.Normalizar(cnpj)!))
             .ReturnsAsync(new EmpresaModel
             {
                 Id = 7,
                 Nome = "EMPRESA",
                 Email = "EMPRESA@MAIL.COM",
-                Cnpj = cnpj,
+                CpfCnpj = DocumentoFiscal.Normalizar(cnpj),
                 TipoUsuario = SaaS.Domain.Enums.TipoUsuario.EMPRESA
             });
         var controller = new UsuarioController(
@@ -490,9 +490,9 @@ public class SecurityControllerTests
         });
 
         var ok = Assert.IsType<OkObjectResult>(result);
-        Assert.Equal(cnpj, ok.Value!.GetType().GetProperty("Cnpj")!.GetValue(ok.Value));
+        Assert.Equal(DocumentoFiscal.Normalizar(cnpj), ok.Value!.GetType().GetProperty("CpfCnpj")!.GetValue(ok.Value));
         repository.Verify(item => item.AtualizarPerfilUsuario(
-            7, "Empresa", "empresa@mail.com", null, null, false, cnpj), Times.Once);
+            7, "Empresa", "empresa@mail.com", null, null, false, DocumentoFiscal.Normalizar(cnpj)!), Times.Once);
     }
 
     [Theory]
