@@ -127,7 +127,15 @@ public sealed class PagamentosAgendamentoController : ControllerBase
                 return StripeConnectSituacao.Indisponivel("CONSULTA_INDISPONIVEL");
             }
             using var doc=JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-            return StripeConnectSituacao.Ler(doc.RootElement);
+            var situacao=StripeConnectSituacao.Ler(doc.RootElement);
+            if(situacao.Estado is "RESTRITA" or "CONSULTA_INDISPONIVEL")return situacao;
+            // Pix não é uma capability de Accounts v2: usar a projeção v1 da mesma conta.
+            try { return situacao.ComPix(await ConsultarOuSolicitarPix(accountId,false)); }
+            catch(Exception ex) when(ex is HttpRequestException or JsonException or TaskCanceledException)
+            {
+                _logger.LogWarning("Consulta Pix indisponível: {Tipo}",ex.GetType().Name);
+                return situacao.ComPix("CONSULTA_INDISPONIVEL");
+            }
         }
         catch(Exception ex) when(ex is HttpRequestException or JsonException or TaskCanceledException)
         {_logger.LogWarning("Consulta Stripe Connect indisponível: {Tipo}",ex.GetType().Name);return StripeConnectSituacao.Indisponivel("CONSULTA_INDISPONIVEL");}
@@ -168,6 +176,46 @@ public sealed class PagamentosAgendamentoController : ControllerBase
         await using var conn = await OpenAsync();
         var (modalidade, conta) = await LerConfig(conn,id);
         return Ok(await Resposta(modalidade,conta));
+    }
+
+    private async Task<string> ConsultarOuSolicitarPix(string conta,bool solicitar)
+    {
+        using var client=new HttpClient{Timeout=TimeSpan.FromSeconds(12)};
+        client.DefaultRequestHeaders.Authorization=new AuthenticationHeaderValue("Bearer",Required("Stripe:SecretKey"));
+        client.DefaultRequestHeaders.Add("Stripe-Version","2026-11-18.endive");
+        return await StripePixCapability.Executar(client,conta,solicitar,_logger);
+    }
+
+    [HttpPost("habilitar-pix")]
+    [Authorize(Roles="EMPRESA,AUTONOMO")]
+    [TypeFilter(typeof(PagamentosPlanoFilter))]
+    public async Task<IActionResult> HabilitarPix()
+    {
+        if(!User.TryGetUsuarioId(out var id))return Unauthorized();
+        if(!ConnectHabilitado)return StatusCode(503,new {erro="Stripe Connect não habilitado."});
+        await using var conn=await OpenAsync();
+        var (modalidade,conta)=await LerConfig(conn,id);
+        if(string.IsNullOrWhiteSpace(conta))return Conflict(new {erro="Configure a conta recebedora primeiro."});
+        try
+        {
+            var estado=await ConsultarOuSolicitarPix(conta,true);
+            var resposta=await Resposta(modalidade,conta);
+            // A consulta pode estar temporariamente indisponível; nunca liberar a cobrança
+            // com base apenas no envio da solicitação.
+            return Ok(new { Configuracao=resposta, PixEstado=estado });
+        }
+        catch(StripeConnectConsultaException ex)
+        {
+            _logger.LogWarning("Solicitação Pix Stripe recusada; recebedor {Id}; HTTP {Status}; código {Codigo}; request {RequestId}",id,ex.Status,ex.Codigo,ex.RequestId);
+            return StatusCode(ex.Status>=500||ex.Status==429?503:422,new {
+                erro="A Stripe não permitiu habilitar o Pix por API nesta conta. Verifique as formas de pagamento da conta conectada no painel Stripe ou entre em contato com o suporte.",
+                codigo=ex.Codigo,httpStripe=ex.Status,stripeRequestId=ex.RequestId });
+        }
+        catch(Exception ex) when(ex is HttpRequestException or JsonException or TaskCanceledException)
+        {
+            _logger.LogWarning("Solicitação Pix Stripe indisponível: {Tipo}",ex.GetType().Name);
+            return StatusCode(503,new {erro="Não foi possível confirmar a solicitação Pix. Atualize a situação e tente novamente."});
+        }
     }
 
     [HttpPut("minha-configuracao")]
@@ -280,7 +328,7 @@ public sealed class PagamentosAgendamentoController : ControllerBase
                 catch(ArgumentException ex){return BadRequest(new {erro=ex.Message});}
                 payload["dashboard"]="full";
                 var capabilities=new Dictionary<string,object>{{"card_payments",new {requested=true}}};
-                if(_config.GetValue<bool>("PagamentoAgendamento:SolicitarPix"))capabilities["pix_payments"]=new {requested=true};
+                // Pix é solicitado pela API v1 após persistir a conta v2.
                 payload["configuration"]=new {merchant=new {capabilities}};
                 payload["defaults"]=new {responsibilities=new {fees_collector="stripe",losses_collector="stripe"}};
                 payload["metadata"]=new Dictionary<string,string>{{"nexoelo_recebedor_id",id.ToString()}};
@@ -375,6 +423,13 @@ public sealed class PagamentosAgendamentoController : ControllerBase
             await update.ExecuteNonQueryAsync();
             // Se houve conexão simultânea, considerar sempre a conta já persistida.
             (_,accountId) = await LerConfig(conn,id);
+            // Falha de Pix não desfaz o cadastro nem bloqueia cartões.
+            if(!string.IsNullOrWhiteSpace(accountId)&&_config.GetValue<bool>("PagamentoAgendamento:SolicitarPix",true))
+            {
+                try{await ConsultarOuSolicitarPix(accountId,true);}
+                catch(Exception ex) when(ex is StripeConnectConsultaException or HttpRequestException or JsonException or TaskCanceledException)
+                {_logger.LogWarning("Solicitação Pix inicial não concluída: {Tipo}",ex.GetType().Name);}
+            }
         }
         return Ok(new { contaStripe=accountId });
     }

@@ -12,6 +12,7 @@ public class PagamentosAgendamentoAuthorizationTests
     [InlineData(nameof(PagamentosAgendamentoController.MinhaConfiguracao))]
     [InlineData(nameof(PagamentosAgendamentoController.SalvarConfiguracao))]
     [InlineData(nameof(PagamentosAgendamentoController.ConectarStripe))]
+    [InlineData(nameof(PagamentosAgendamentoController.HabilitarPix))]
     [InlineData(nameof(PagamentosAgendamentoController.SessaoConnect))]
     [InlineData(nameof(PagamentosAgendamentoController.LinkOnboardingStripe))]
     [InlineData(nameof(PagamentosAgendamentoController.ListarPendentes))]
