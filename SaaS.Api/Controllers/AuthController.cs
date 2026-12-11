@@ -63,6 +63,18 @@ namespace SaaS.Api.Controllers
             });
         }
 
+        // Validate the HttpOnly cookie before the protected UI starts polling.
+        [HttpGet("Sessao")]
+        [Authorize]
+        [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+        public IActionResult Sessao()
+        {
+            if (!User.TryGetUsuarioId(out var id)) return Unauthorized();
+            var papel = User.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value;
+            if (string.IsNullOrWhiteSpace(papel)) return Unauthorized();
+            return Ok(new { Id = id, Papel = papel });
+        }
+
         [HttpPost("MigrarSessao")]
         [Authorize]
         public IActionResult MigrarSessao()

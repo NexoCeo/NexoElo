@@ -51,6 +51,32 @@ public sealed class AuthCookieTests
     }
 
     [Fact]
+    public void SessaoRetornaIdentidadeDoToken()
+    {
+        var controller = new AuthController(Mock.Of<IAuthService>(), Mock.Of<IVinculoRepository>())
+        {
+            ControllerContext = CreateHttpsContext()
+        };
+        controller.HttpContext.User = new System.Security.Claims.ClaimsPrincipal(
+            new System.Security.Claims.ClaimsIdentity(
+                [new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.NameIdentifier, "7"),
+                 new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Role, "EMPRESA")], "Test"));
+        var ok = Assert.IsType<OkObjectResult>(controller.Sessao());
+        Assert.Equal(7, ok.Value!.GetType().GetProperty("Id")!.GetValue(ok.Value));
+        Assert.Equal("EMPRESA", ok.Value.GetType().GetProperty("Papel")!.GetValue(ok.Value));
+    }
+
+    [Fact]
+    public void SessaoSemIdentidadeRetornaUnauthorized()
+    {
+        var controller = new AuthController(Mock.Of<IAuthService>(), Mock.Of<IVinculoRepository>())
+        {
+            ControllerContext = CreateHttpsContext()
+        };
+        Assert.IsType<UnauthorizedResult>(controller.Sessao());
+    }
+
+    [Fact]
     public async Task CookieAuthenticatedWriteRejectsUnknownOrigin()
     {
         var nextCalled = false;

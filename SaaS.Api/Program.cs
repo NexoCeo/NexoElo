@@ -55,6 +55,16 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
 
         options.Events = new JwtBearerEvents
         {
+            OnChallenge = context =>
+            {
+                // Never log JWT contents, cookies, or Authorization headers.
+                var logger = context.HttpContext.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("Autenticacao");
+                var motivo = context.AuthenticateFailure?.GetType().Name ??
+                    (context.Request.Cookies.ContainsKey(AuthCookie.Name) ? "Credencial rejeitada" : "Sem cookie de sessao");
+                logger.LogInformation("Requisicao nao autenticada: {Metodo} {Rota}; motivo={Motivo}; traceId={TraceId}",
+                    context.Request.Method, context.Request.Path, motivo, context.HttpContext.TraceIdentifier);
+                return Task.CompletedTask;
+            },
             OnMessageReceived = context =>
             {
                 var hasAuthorizationHeader = context.Request.Headers.Authorization
