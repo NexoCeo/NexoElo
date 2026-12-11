@@ -434,6 +434,8 @@ public sealed class PagamentosAgendamentoController : ControllerBase
                     type = "account_onboarding",
                     account_onboarding = new
                     {
+                        configurations = new[] { "merchant" },
+                        collection_options = new { fields = "currently_due", future_requirements = "omit" },
                         refresh_url = frontend + basePath + "?stripe=renovar",
                         return_url = frontend + basePath + "?stripe=retorno"
                     }
@@ -484,9 +486,14 @@ public sealed class PagamentosAgendamentoController : ControllerBase
                 });
             }
             using var result = JsonDocument.Parse(json);
-            if (!result.RootElement.TryGetProperty("url", out var url))
-                throw new InvalidOperationException("Stripe Accounts v2 não retornou URL de onboarding.");
-            return Ok(new { url = url.GetString() });
+            if (!result.RootElement.TryGetProperty("url", out var url)
+                || url.ValueKind != JsonValueKind.String
+                || !Uri.TryCreate(url.GetString(), UriKind.Absolute, out var destino)
+                || destino.Scheme != Uri.UriSchemeHttps
+                || !destino.Host.Equals("accounts.stripe.com", StringComparison.OrdinalIgnoreCase))
+                return StatusCode(502, new { erro = "A Stripe não retornou um link seguro de cadastro." });
+            Response.Headers.CacheControl = "no-store";
+            return Ok(new { url = destino.AbsoluteUri });
         }
         catch (HttpRequestException ex)
         {
