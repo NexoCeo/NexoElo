@@ -11,7 +11,7 @@ public sealed class AsaasRepasses(IConfiguration config, ILogger<AsaasRepasses> 
 {
     private AsaasAgendamentos Asaas => new(config);
     public bool Habilitado => config.GetValue<bool>("Asaas:RepassesAutomaticosHabilitados")
-        && config.GetValue<bool>("Asaas:RepassesPixSemTarifaConfirmados");
+        && config.GetValue<bool>("Asaas:RepassesPixSemTarifaConfirmados") && config.GetValue<decimal>("Asaas:RepasseMaximoDiario",0)>0;
     private async Task<NpgsqlConnection> Open(CancellationToken ct=default)
     {
         var conn=new NpgsqlConnection(config.GetConnectionString("DefaultConnection"));
@@ -57,6 +57,9 @@ public sealed class AsaasRepasses(IConfiguration config, ILogger<AsaasRepasses> 
     public async Task Configurar(int id,bool ativo,bool autorizou)
     {
         await using var conn=await Open();
+        await using var tx=await conn.BeginTransactionAsync();
+        await using(var locker=new NpgsqlCommand("SELECT pg_advisory_xact_lock(8743,@id)",conn,tx))
+        {locker.Parameters.AddWithValue("id",id);await locker.ExecuteNonQueryAsync();}
         var conta=await ObterConta(conn,id)??throw new ArgumentException("Conta recebedora indisponível.");
         if(ativo)
         {
@@ -76,6 +79,7 @@ public sealed class AsaasRepasses(IConfiguration config, ILogger<AsaasRepasses> 
         cmd.Parameters.AddWithValue("id",id);cmd.Parameters.AddWithValue("a",Asaas.Ambiente);cmd.Parameters.AddWithValue("c",conta.Id);
         cmd.Parameters.AddWithValue("d",Asaas.Cifrar(conta.Documento,id,"repasse"));cmd.Parameters.AddWithValue("ativo",ativo);
         await cmd.ExecuteNonQueryAsync();
+        await tx.CommitAsync();
     }
     private async Task<decimal> Saldo(string key)
     {
@@ -150,6 +154,8 @@ public sealed class AsaasRepasses(IConfiguration config, ILogger<AsaasRepasses> 
             // Limite por execução definido pelo operador; não presumir tarifas gratuitas.
             var limite=config.GetValue<decimal>("Asaas:RepasseMaximoDiario",0);
             if(limite<=0)return;
+            var taxas=await Asaas.Chamar(HttpMethod.Get,"myAccount/fees/",conta.Key);
+            if(!AsaasTarifas.TransferenciaPixSemTarifa(taxas,DateTimeOffset.UtcNow))return;
             var saldo=await Saldo(conta.Key);
             var cents=checked((long)decimal.Floor(Math.Min(saldo,limite)*100m));
             if(cents<100)return;

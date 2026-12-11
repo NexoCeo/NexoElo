@@ -31,7 +31,8 @@ public sealed class PagamentosAgendamentoController : ControllerBase
     public sealed record ModoPagamentoRequest(string Modalidade);
     public sealed record ConfiguracaoPagamentoResponse(string Modalidade, bool OnlineDisponivel,
         bool ContaConectada, string? ContaAsaas = null,
-        int TarifaCartaoBps = 299, long TarifaCartaoFixaCentavos = 49, long TarifaPixCentavos = 199, DiagnosticoAsaas? Diagnostico = null);
+        int TarifaCartaoBps = 299, long TarifaCartaoFixaCentavos = 49, long TarifaPixCentavos = 199, DiagnosticoAsaas? Diagnostico = null,
+        int TarifaPixBps = 0, long TarifaPixMinimaCentavos = 0, long? TarifaPixMaximaCentavos = null);
     public sealed record DiagnosticoAsaas(string Codigo,string Mensagem,string? Etapa=null,int? HttpAsaas=null,string? CodigoAsaas=null,SituacaoAsaas? Situacao=null);
     private sealed record Cobranca(int AgendamentoId, int RecebedorId, int ClienteId, decimal Valor,
         string StatusAgendamento, string Modalidade, string? ContaAsaas);
@@ -166,7 +167,11 @@ public sealed class PagamentosAgendamentoController : ControllerBase
         if(!await RecebedorAutorizado(conn,recebedorId)) return NotFound();
         var conta=await LerConfig(conn,recebedorId);
         var online=conta.Modalidade is "ONLINE" or "AMBOS" && await ContaApta(conta,recebedorId);
-        return Ok(new ConfiguracaoPagamentoResponse(conta.Modalidade,online,online,null,TarifaPercentualBps(),TarifaFixaCentavos(),TarifaPixCentavos()));
+        if(!online)return Ok(new ConfiguracaoPagamentoResponse(conta.Modalidade,false,false));
+        var tarifas=await ConsultarTarifas(conta,recebedorId);
+        if(tarifas is null)return Ok(new ConfiguracaoPagamentoResponse(conta.Modalidade,false,true));
+        return Ok(new ConfiguracaoPagamentoResponse(conta.Modalidade,true,true,null,tarifas.CartaoBps,tarifas.CartaoFixa,tarifas.PixFixa,
+            TarifaPixBps:tarifas.PixBps,TarifaPixMinimaCentavos:tarifas.PixMinima,TarifaPixMaximaCentavos:tarifas.PixMaxima));
     }
 
     [HttpGet("minha-configuracao")]
@@ -540,9 +545,10 @@ public sealed class PagamentosAgendamentoController : ControllerBase
     private int TarifaPercentualBps() => int.TryParse(_config["Asaas:TarifaCartaoBps"],out var bps)&&bps>=0&&bps<10000?bps:299;
     private long TarifaFixaCentavos() => long.TryParse(_config["Asaas:TarifaCartaoFixaCentavos"],out var v)&&v>=0?v:49;
     private long TarifaPixCentavos() => long.TryParse(_config["Asaas:TarifaPixCentavos"],out var v)&&v>=0?v:199;
-    private (long Total,long Tarifa) CalcularCobrancaOnline(long valor,string meio)
+    private async Task<AsaasTarifas?> ConsultarTarifas(Conta conta,int id)
     {
-        return AsaasAgendamentos.CalcularTotal(valor,meio=="PIX"?0:TarifaPercentualBps(),meio=="PIX"?TarifaPixCentavos():TarifaFixaCentavos());
+        try {return AsaasTarifas.Ler(await Asaas.Chamar(HttpMethod.Get,"myAccount/fees/",Asaas.Decifrar(conta.Chave!,id)),DateTimeOffset.UtcNow);}
+        catch(Exception ex) { _logger.LogWarning("Tarifas Asaas indisponíveis para {Id}: {Tipo}",id,ex.GetType().Name); return null; }
     }
     private static bool Aberto(Cobranca pedido) => pedido.StatusAgendamento.Trim().Equals("AGENDADO",StringComparison.OrdinalIgnoreCase);
 
@@ -610,7 +616,9 @@ public sealed class PagamentosAgendamentoController : ControllerBase
         if(valor<=0) return BadRequest(new {erro="Valor inválido."});
         var meio=request?.Meio?.Trim().ToUpperInvariant()??"CREDIT_CARD";
         if(meio is not ("PIX" or "CREDIT_CARD")) return BadRequest(new {erro="Forma de pagamento inválida."});
-        var (total,tarifa)=CalcularCobrancaOnline(valor,meio);
+        var tarifas=await ConsultarTarifas(conta,a.RecebedorId);
+        if(tarifas is null)return StatusCode(503,new {erro="Não foi possível consultar as tarifas Asaas. Tente novamente."});
+        var (total,tarifa)=tarifas.Calcular(valor,meio);
         var referencia=Guid.NewGuid().ToString("N");
         var frontend=FrontendBaseUrl();
         var key=Asaas.Decifrar(conta.Chave!,a.RecebedorId);
@@ -636,12 +644,12 @@ public sealed class PagamentosAgendamentoController : ControllerBase
                     {
                         if(checkout==null) return Conflict(new {erro="Checkout em conciliação. Não faça outro pagamento."});
                         if(request?.TotalEsperadoCentavos is long esperadoAnterior && esperadoAnterior!=totalAnterior)
-                            return Conflict(new {erro="O total da cobrança existente é diferente do valor exibido. Confira o valor antes de pagar.",codigo="TOTAL_ALTERADO",total=totalAnterior/100m});
+                            return Conflict(new {erro="O total da cobrança existente é diferente do valor exibido. Confira o valor antes de pagar.",codigo="TOTAL_ALTERADO",valorServico=valorAnterior/100m,tarifa=(totalAnterior-valorAnterior)/100m,total=totalAnterior/100m});
                         return Ok(new {url=Asaas.LinkCheckout(checkout),valorServico=valorAnterior/100m,tarifa=(totalAnterior-valorAnterior)/100m,total=totalAnterior/100m});
                     }
                     if(status!="FALHOU") return Conflict(new {erro="Pagamento indisponível."});
                     meio=request?.Meio is null && anterior!=null?anterior:meio;
-                    (total,tarifa)=CalcularCobrancaOnline(valor,meio);
+                    (total,tarifa)=tarifas.Calcular(valor,meio);
                 }
             }
             if(request?.TotalEsperadoCentavos is long esperado && esperado!=total)

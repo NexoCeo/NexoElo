@@ -107,6 +107,23 @@ public class AsaasAgendamentosTests
     }
 
     [Fact]
+    public void LeTarifasReaisDaSubcontaComPromocaoELimites()
+    {
+        using var json=JsonDocument.Parse("""{"payment":{"creditCard":{"operationValue":0.49,"oneInstallmentPercentage":2.99,"discountOneInstallmentPercentage":1.99,"discountExpiration":"2027-12-01T00:00:00Z"},"pix":{"percentageFee":0.99,"minimumFeeValue":0.29,"maximumFeeValue":1.99,"monthlyCreditsWithoutFee":0,"creditsReceivedOfCurrentMonth":0}}}""");
+        var taxa=AsaasTarifas.Ler(json.RootElement,new DateTimeOffset(2026,12,11,0,0,0,TimeSpan.Zero));
+        Assert.Equal(199,taxa.CartaoBps);
+        Assert.Equal(99,taxa.PixBps);
+        Assert.Equal(1029,taxa.Calcular(1000,"PIX").Total);
+        Assert.Equal(50199,taxa.Calcular(50000,"PIX").Total);
+    }
+    [Fact]
+    public void FranquiaPixDisponivelNaoGeraTarifa()
+    {
+        using var json=JsonDocument.Parse("""{"payment":{"creditCard":{"operationValue":0.49,"oneInstallmentPercentage":2.99},"pix":{"fixedFeeValue":1.99,"monthlyCreditsWithoutFee":30,"creditsReceivedOfCurrentMonth":10}}}""");
+        Assert.Equal(5000,AsaasTarifas.Ler(json.RootElement,DateTimeOffset.UtcNow).Calcular(5000,"PIX").Total);
+    }
+
+    [Fact]
     public void CalculaTotalDoCheckoutEmCentavos()
     {
         using var json=JsonDocument.Parse("""{"items":[{"value":50.00,"quantity":1},{"value":2.05,"quantity":1}]}""");
