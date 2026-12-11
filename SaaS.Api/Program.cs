@@ -92,6 +92,7 @@ builder.Services.AddSingleton<AsaasRepasses>();
 // Repasses Asaas desativados: histórico e webhook permanecem para conciliação.
 builder.Services.AddScoped<WhatsAppStore>();
 builder.Services.AddHostedService<ExpiracaoAgendamentosService>();
+builder.Services.AddHostedService<StripeEstornosWorker>();
 builder.Services.AddHttpClient();
 builder.Services.AddHttpClient("ZohoMail")
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });

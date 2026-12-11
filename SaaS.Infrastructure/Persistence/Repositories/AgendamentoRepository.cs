@@ -889,6 +889,12 @@ namespace SaaS.Infrastructure.Persistence.Repositories
                     usuarioId,
                     "Usuário não encontrado.");
 
+                // Compartilha o bloqueio do checkout para impedir novas cobranças durante o cancelamento.
+                await using (var bloqueio = new NpgsqlCommand("SELECT pg_advisory_xact_lock(8741,@id)", connection, transaction))
+                {
+                    bloqueio.Parameters.AddWithValue("id", agendamentoId);
+                    await bloqueio.ExecuteNonQueryAsync();
+                }
                 AgendamentoModel agendamento;
                 int responsavelId;
                 string statusAtual;
@@ -1069,7 +1075,31 @@ namespace SaaS.Infrastructure.Persistence.Repositories
                     pagamento.Parameters.AddWithValue("@AgendamentoId", agendamentoId);
                     pagamento.Parameters.AddWithValue("@ResponsavelId", responsavelId);
                     await pagamento.ExecuteNonQueryAsync();
-                    agendamento.StatusPagamento = "PAGO";
+                }
+                if (agendamento.StatusAlterado && statusDestino == "CANCELADO")
+                {
+                    // A autorização e o prazo de cancelamento já foram validados acima.
+                    // Registra a solicitação na mesma transação do cancelamento.
+                    await using var cancelar = new NpgsqlCommand(@"
+                        UPDATE PAGAMENTOS_AGENDAMENTO_ASAAS
+                        SET STATUS=CASE WHEN METODO='PRESENCIAL' AND STATUS='PENDENTE' THEN 'CANCELADO'
+                            WHEN METODO='ONLINE' AND PROVEDOR='STRIPE' AND STATUS IN ('PAGO','PENDENTE','FALHOU') THEN 'ESTORNO_PENDENTE'
+                            ELSE STATUS END,
+                            STRIPE_CANCELAMENTO_SOLICITADO_EM=CASE WHEN METODO='ONLINE' AND PROVEDOR='STRIPE'
+                                AND STATUS IN ('PAGO','PENDENTE','FALHOU') THEN NOW() ELSE STRIPE_CANCELAMENTO_SOLICITADO_EM END,
+                            ATUALIZADO_EM=NOW()
+                        WHERE AGENDAMENTO_FK=@id AND RECEBEDOR_USUARIO_FK=@responsavel",connection,transaction);
+                    cancelar.Parameters.AddWithValue("id",agendamentoId);
+                    cancelar.Parameters.AddWithValue("responsavel",responsavelId);
+                    await cancelar.ExecuteNonQueryAsync();
+                }
+                await using (var pagamentoAtual = new NpgsqlCommand(@"SELECT METODO,STATUS FROM PAGAMENTOS_AGENDAMENTO_ASAAS
+                    WHERE AGENDAMENTO_FK=@id AND RECEBEDOR_USUARIO_FK=@responsavel",connection,transaction))
+                {
+                    pagamentoAtual.Parameters.AddWithValue("id",agendamentoId);
+                    pagamentoAtual.Parameters.AddWithValue("responsavel",responsavelId);
+                    await using var reader = await pagamentoAtual.ExecuteReaderAsync();
+                    if(await reader.ReadAsync()) {agendamento.MetodoPagamento=reader.GetString(0);agendamento.StatusPagamento=reader.GetString(1);}
                 }
                 await transaction.CommitAsync();
                 return agendamento;
@@ -1212,10 +1242,10 @@ namespace SaaS.Infrastructure.Persistence.Repositories
                     ProfissionalNome = reader.GetString(reader.GetOrdinal("PROFISSIONAL_NOME")),
                     MetodoPagamento = metodoPagamentoOrdinal >= 0 && !reader.IsDBNull(metodoPagamentoOrdinal)
                         ? reader.GetString(metodoPagamentoOrdinal) : null,
-                    // Operational status follows the same rule as the financial reports.
-                    StatusPagamento = string.Equals(reader.GetString(reader.GetOrdinal("STATUS_AGENDAMENTO")), "CONCLUIDO", StringComparison.OrdinalIgnoreCase)
-                        ? "PAGO" : statusPagamentoOrdinal >= 0 && !reader.IsDBNull(statusPagamentoOrdinal)
-                            ? reader.GetString(statusPagamentoOrdinal) : null,
+                    // O pagamento online depende da confirmação real do provedor.
+                    StatusPagamento = statusPagamentoOrdinal >= 0 && !reader.IsDBNull(statusPagamentoOrdinal)
+                        ? reader.GetString(statusPagamentoOrdinal)
+                        : string.Equals(reader.GetString(reader.GetOrdinal("STATUS_AGENDAMENTO")), "CONCLUIDO", StringComparison.OrdinalIgnoreCase) ? "PAGO" : null,
                     Profissionais = System.Text.Json.JsonSerializer.Deserialize<List<ProfissionalResumoAgendamentoModel>>(
                         reader.GetString(reader.GetOrdinal("PROFISSIONAIS"))) ?? new(),
                     ServicosDetalhados = servicosDetalhadosOrdinal >= 0 && !reader.IsDBNull(servicosDetalhadosOrdinal)

@@ -624,6 +624,13 @@ public sealed class PagamentosAgendamentoController : ControllerBase
             lockCmd.Parameters.AddWithValue("id",id);
             await lockCmd.ExecuteNonQueryAsync();
         }
+        // Revalida depois de adquirir o mesmo bloqueio usado no cancelamento.
+        await using(var reserva=new NpgsqlCommand("SELECT STATUS_AGENDAMENTO FROM AGENDAMENTOS WHERE ID_AGENDAMENTO=@id FOR UPDATE",conn,transaction))
+        {
+            reserva.Parameters.AddWithValue("id",id);
+            if((await reserva.ExecuteScalarAsync())?.ToString()!="AGENDADO")
+                return Conflict(new {erro="Agendamento não está ativo."});
+        }
         var tentativa = 0;
         await using(var existing = new NpgsqlCommand(@"
           SELECT STATUS,STRIPE_SESSION_ID,METODO,TENTATIVA,PROVEDOR,MEIO_ONLINE,VALOR_CENTAVOS,VALOR_SERVICO_CENTAVOS,STRIPE_CONTA_ID
@@ -642,7 +649,7 @@ public sealed class PagamentosAgendamentoController : ControllerBase
                 var contaAnterior=rd.IsDBNull(8)?null:rd.GetString(8);
                 await rd.CloseAsync();
                 if(provedor!="STRIPE" || contaAnterior!=a.ContaStripe) return Conflict(new {erro="Pagamento anterior pertence a outro provedor ou conta. Solicite conciliação; não pague novamente."});
-                if(status is "PAGO" or "REEMBOLSADO" || metodo!="ONLINE") return Conflict(new {erro="Pagamento já registrado."});
+                if(status is "PAGO" or "REEMBOLSADO" or "ESTORNO_PENDENTE" or "ESTORNO_FALHOU" or "CANCELADO" || metodo!="ONLINE") return Conflict(new {erro="Pagamento já registrado."});
                 if(!string.IsNullOrWhiteSpace(session))
                 {
                     var existingSession=await new SessionService(StripeClient).GetAsync(session, null,
@@ -838,12 +845,15 @@ public sealed class PagamentosAgendamentoController : ControllerBase
         }
         await using(var update=new NpgsqlCommand(@"
           UPDATE PAGAMENTOS_AGENDAMENTO_ASAAS SET
-            STATUS=CASE WHEN @pago THEN 'PAGO' ELSE 'FALHOU' END,
+            STATUS=CASE WHEN @pago AND STRIPE_CANCELAMENTO_SOLICITADO_EM IS NOT NULL THEN 'ESTORNO_PENDENTE'
+                        WHEN @pago THEN 'PAGO' ELSE 'FALHOU' END,
             STRIPE_PAYMENT_INTENT_ID=@intent,
             ATUALIZADO_EM=NOW()
           WHERE AGENDAMENTO_FK=@agendamento
             AND STRIPE_SESSION_ID=@session
-            AND PROVEDOR='STRIPE' AND STRIPE_CONTA_ID=@conta AND METODO='ONLINE' AND (STATUS='PENDENTE' OR (@pago AND STATUS='FALHOU'))
+            AND PROVEDOR='STRIPE' AND STRIPE_CONTA_ID=@conta AND METODO='ONLINE'
+            AND (STATUS='PENDENTE' OR (@pago AND STATUS='FALHOU') OR
+                 (@pago AND STATUS='CANCELADO' AND STRIPE_CANCELAMENTO_SOLICITADO_EM IS NOT NULL))
             AND VALOR_CENTAVOS=@valor",conn,tx))
         {
             update.Parameters.AddWithValue("pago",paid);
