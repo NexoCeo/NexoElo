@@ -457,7 +457,7 @@ public class SecurityControllerTests
         var empresa = new EmpresaModel { Id = 7, Nome = "Loja", NomeFantasia = "Loja", TipoUsuario = SaaS.Domain.Enums.TipoUsuario.EMPRESA };
         repository.Setup(x => x.ListarUsuarioPorId(7)).ReturnsAsync(empresa);
         repository.Setup(x => x.AtualizarPerfilEmpresa(7, "Nova Loja", "empresa@mail.com", null, null, false, null, "Razão Comercial Ltda"))
-            .ReturnsAsync(new EmpresaModel { Id = 7, Nome = "Nova Loja", NomeFantasia = "Nova Loja", RazaoSocial = "Razão Comercial Ltda", TipoUsuario = SaaS.Domain.Enums.TipoUsuario.EMPRESA });
+            .ReturnsAsync(new EmpresaModel { Id = 7, Nome = "Razão Comercial Ltda", NomeFantasia = "Nova Loja", TipoUsuario = SaaS.Domain.Enums.TipoUsuario.EMPRESA });
         var controller = new UsuarioController(repository.Object, Mock.Of<ILocalizacaoCadastroService>(), Mock.Of<IEmailService>())
         { ControllerContext = CriarContexto(7, "EMPRESA") };
         var result = Assert.IsType<OkObjectResult>(await controller.AtualizarPerfil(7, new UpdatePerfilModel

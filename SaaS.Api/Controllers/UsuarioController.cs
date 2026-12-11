@@ -650,7 +650,9 @@ namespace SaaS.Api.Controllers
                     fantasia ??= string.IsNullOrWhiteSpace(empresa.NomeFantasia) ? empresa.Nome : empresa.NomeFantasia;
                     if (string.IsNullOrWhiteSpace(fantasia))
                         return BadRequest("Informe o nome fantasia.");
-                    if (fantasia.Trim().Length > 200 || (razao?.Trim().Length ?? 0) > 255)
+                    if (razao is not null && string.IsNullOrWhiteSpace(razao))
+                        return BadRequest("Informe a razão social.");
+                    if (fantasia.Trim().Length > 200 || (razao?.Trim().Length ?? 0) > 100)
                         return BadRequest("Nome fantasia ou razão social excede o tamanho permitido.");
                 }
                 var documento = request.CpfCnpj ?? request.Cnpj;

@@ -30,7 +30,6 @@ namespace SaaS.Infrastructure.Persistence.Repositories
                 U.DATA_ALTERACAO_USUARIO,
                 U.CIDADE_FK,
                 E.NOME_FANTASIA,
-                to_jsonb(E)->>'razao_social' AS RAZAO_SOCIAL,
                 CASE WHEN to_jsonb(U) ? 'cpf_cnpj' THEN to_jsonb(U)->>'cpf_cnpj'
                      ELSE to_jsonb(E)->>'cnpj_empresa' END AS CPF_CNPJ
             FROM USUARIOS U
@@ -629,24 +628,26 @@ namespace SaaS.Infrastructure.Persistence.Repositories
         public Task<UsuarioModel?> AtualizarPerfilEmpresa(
             int usuarioId, string nomeFantasia, string email, string? telefone,
             string? fotoPerfil, bool atualizarFoto, string? documento, string? razaoSocial) =>
-            AtualizarPerfilUsuarioInterno(usuarioId, nomeFantasia, email, telefone, fotoPerfil, atualizarFoto,
-                documento, nomeFantasia, razaoSocial);
+            AtualizarPerfilUsuarioInterno(usuarioId, razaoSocial, email, telefone, fotoPerfil, atualizarFoto,
+                documento, nomeFantasia);
 
         private async Task<UsuarioModel?> AtualizarPerfilUsuarioInterno(
             int usuarioId,
-            string nome,
+            string? nome,
             string email,
             string? telefone,
             string? fotoPerfil,
             bool atualizarFoto,
-            string? cnpj, string? nomeFantasia = null, string? razaoSocial = null)
+            string? cnpj, string? nomeFantasia = null)
         {
             if (usuarioId <= 0)
                 throw new ArgumentException("Usuario invalido.");
 
-            var nomeNormalizado = string.IsNullOrWhiteSpace(nome)
-                ? throw new ArgumentException("Informe o nome.")
+            var nomeNormalizado = nome is null && nomeFantasia is not null ? null
+                : string.IsNullOrWhiteSpace(nome) ? throw new ArgumentException("Informe o nome.")
                 : nome.Trim().ToUpperInvariant();
+            if (nomeNormalizado?.Length > 100)
+                throw new ArgumentException("O nome ou razão social deve ter até 100 caracteres.");
             var emailNormalizado = NormalizarEmail(email);
             var telefoneNormalizado = NormalizarTelefone(telefone);
             if (emailNormalizado == null && telefoneNormalizado == null)
@@ -660,7 +661,7 @@ namespace SaaS.Infrastructure.Persistence.Repositories
             {
                 await using var updateCommand = new NpgsqlCommand(@"
                     UPDATE USUARIOS
-                    SET NOME_USUARIO = @Nome,
+                    SET NOME_USUARIO = COALESCE(@Nome, NOME_USUARIO),
                         EMAIL_USUARIO = @Email,
                         TELEFONE_USUARIO = @Telefone,
                         CPF_CNPJ = CASE WHEN @AtualizarDocumento THEN @Documento ELSE CPF_CNPJ END,
@@ -673,7 +674,7 @@ namespace SaaS.Infrastructure.Persistence.Repositories
 
                 updateCommand.Parameters.AddWithValue("@AtualizarDocumento", cnpj is not null);
                 updateCommand.Parameters.AddWithValue("@Documento", (object?)DocumentoFiscal.Normalizar(cnpj) ?? DBNull.Value);
-                updateCommand.Parameters.AddWithValue("@Nome", nomeNormalizado);
+                updateCommand.Parameters.Add("@Nome", NpgsqlDbType.Varchar).Value = (object?)nomeNormalizado ?? DBNull.Value;
                 updateCommand.Parameters.AddWithValue("@Email", (object?)emailNormalizado ?? DBNull.Value);
                 updateCommand.Parameters.AddWithValue(
                     "@Telefone",
@@ -695,14 +696,10 @@ namespace SaaS.Infrastructure.Persistence.Repositories
                 if (nomeFantasia is not null)
                 {
                     await using var empresaCommand = new NpgsqlCommand(
-                        razaoSocial is null
-                            ? "UPDATE EMPRESAS SET NOME_FANTASIA=@Fantasia WHERE USUARIO_FK=@UsuarioId"
-                            : "UPDATE EMPRESAS SET NOME_FANTASIA=@Fantasia, RAZAO_SOCIAL=@Razao WHERE USUARIO_FK=@UsuarioId",
+                        "UPDATE EMPRESAS SET NOME_FANTASIA=@Fantasia WHERE USUARIO_FK=@UsuarioId",
                         connection, transaction);
                     empresaCommand.Parameters.AddWithValue("@Fantasia", nomeFantasia.Trim());
                     empresaCommand.Parameters.AddWithValue("@UsuarioId", usuarioId);
-                    if (razaoSocial is not null)
-                        empresaCommand.Parameters.AddWithValue("@Razao", (object?) (string.IsNullOrWhiteSpace(razaoSocial) ? null : razaoSocial.Trim()) ?? DBNull.Value);
                     if (await empresaCommand.ExecuteNonQueryAsync() != 1)
                         throw new ArgumentException("Cadastro da empresa não encontrado.");
                 }
@@ -783,9 +780,7 @@ namespace SaaS.Infrastructure.Persistence.Repositories
                 ? new EmpresaModel
                 {
                     NomeFantasia = reader.IsDBNull(reader.GetOrdinal("NOME_FANTASIA"))
-                        ? null : reader.GetString(reader.GetOrdinal("NOME_FANTASIA")),
-                    RazaoSocial = reader.IsDBNull(reader.GetOrdinal("RAZAO_SOCIAL"))
-                        ? null : reader.GetString(reader.GetOrdinal("RAZAO_SOCIAL"))
+                        ? null : reader.GetString(reader.GetOrdinal("NOME_FANTASIA"))
                 }
                 : new UsuarioModel();
 
