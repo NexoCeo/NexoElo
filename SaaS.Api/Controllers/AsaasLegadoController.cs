@@ -195,4 +195,21 @@ public sealed class AsaasLegadoController : ControllerBase
         }
         await tx.CommitAsync();return Ok();
     }
+    [NonAction]
+    public static CadastroAsaas CompletarEndereco(CadastroAsaas dados,EnderecoGeocodificadoModel? endereco)
+    {
+        if(endereco is null || !string.Equals(endereco.CodigoPais,"BR",StringComparison.OrdinalIgnoreCase))return dados;
+        // Não substituir dados já preenchidos ou inventar endereço/número.
+        static string Preencher(string? atual,string? sugestao,int limite) =>
+            !string.IsNullOrWhiteSpace(atual)?atual:
+            !string.IsNullOrWhiteSpace(sugestao)&&sugestao.Trim().Length<=limite?sugestao.Trim():"";
+        var cep=AsaasAgendamentos.Digitos(endereco.Cep);
+        return dados with {
+            Cep=Preencher(dados.Cep,cep.Length==8?cep:null,16),
+            Rua=Preencher(dados.Rua,endereco.Logradouro,200),
+            Numero=Preencher(dados.Numero,endereco.Numero,32),
+            Bairro=Preencher(dados.Bairro,endereco.Bairro,120)
+        };
+    }
+
 }

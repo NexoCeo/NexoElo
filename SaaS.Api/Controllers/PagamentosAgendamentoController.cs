@@ -98,15 +98,16 @@ public sealed class PagamentosAgendamentoController : ControllerBase
         {
             using var client=new HttpClient {Timeout=TimeSpan.FromSeconds(20)};
             client.DefaultRequestHeaders.Authorization=new AuthenticationHeaderValue("Bearer",Required("Stripe:SecretKey"));
-            using var response=await client.GetAsync("https://api.stripe.com/v1/accounts/"+Uri.EscapeDataString(accountId));
+            client.DefaultRequestHeaders.Add("Stripe-Version","2026-10-28.endive");
+            using var response=await client.GetAsync("https://api.stripe.com/v2/core/accounts/"+Uri.EscapeDataString(accountId)+"?include%5B0%5D=configuration.merchant");
             if(!response.IsSuccessStatusCode)return (false,false);
             using var doc=JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-            var root=doc.RootElement;
-            if(!root.TryGetProperty("charges_enabled",out var charges)||charges.ValueKind!=JsonValueKind.True||
-               !root.TryGetProperty("payouts_enabled",out var payouts)||payouts.ValueKind!=JsonValueKind.True||
-               !root.TryGetProperty("capabilities",out var caps))return (false,false);
-            bool Ativa(string nome)=>caps.TryGetProperty(nome,out var v)&&v.ValueKind==JsonValueKind.String&&v.GetString()=="active";
-            return (Ativa("card_payments"),Ativa("pix_payments"));
+            if(!doc.RootElement.TryGetProperty("configuration",out var configuration)||
+               !configuration.TryGetProperty("merchant",out var merchant)||
+               !merchant.TryGetProperty("capabilities",out var caps))return (false,false);
+            bool Ativa(JsonElement container,string nome)=>container.TryGetProperty(nome,out var v)&&v.ValueKind==JsonValueKind.Object&&v.TryGetProperty("status",out var status)&&status.GetString()=="active";
+            if(!caps.TryGetProperty("stripe_balance",out var balance)||!Ativa(balance,"payouts"))return (false,false);
+            return (Ativa(caps,"card_payments"),Ativa(caps,"pix_payments"));
         }
         catch(Exception ex) when(ex is HttpRequestException or JsonException or TaskCanceledException)
         {_logger.LogWarning("Consulta Stripe Connect indisponível: {Tipo}",ex.GetType().Name);return (false,false);}

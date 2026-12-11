@@ -182,21 +182,21 @@ public class GeocodingServiceTests
     [Fact]
     public void CadastroAsaasCompletaEnderecoSemSobrescreverDadosConfirmados()
     {
-        var dados = new PagamentosAgendamentoController.CadastroAsaas(
+        var dados = new AsaasLegadoController.CadastroAsaas(
             "Titular","teste@example.com","","","", "",0,
             "Rua confirmada","","","","Complemento confirmado");
         var endereco = new EnderecoGeocodificadoModel {
             CodigoPais="BR", Logradouro="Outra rua", Cep="29780-000",
             Bairro="Bairro de teste", Numero=null
         };
-        var resultado=PagamentosAgendamentoController.CompletarEndereco(dados,endereco);
+        var resultado=AsaasLegadoController.CompletarEndereco(dados,endereco);
         Assert.Equal("Rua confirmada",resultado.Rua);
         Assert.Equal("29780000",resultado.Cep);
         Assert.Equal("Bairro de teste",resultado.Bairro);
         Assert.Equal("",resultado.Numero);
         Assert.Equal("Complemento confirmado",resultado.Complemento);
-        Assert.Equal(dados,PagamentosAgendamentoController.CompletarEndereco(dados,null));
-        Assert.Equal(dados,PagamentosAgendamentoController.CompletarEndereco(dados,new EnderecoGeocodificadoModel {
+        Assert.Equal(dados,AsaasLegadoController.CompletarEndereco(dados,null));
+        Assert.Equal(dados,AsaasLegadoController.CompletarEndereco(dados,new EnderecoGeocodificadoModel {
             CodigoPais="PT",Cep="12345678",Numero="9"
         }));
     }
