@@ -434,7 +434,7 @@ public sealed class PagamentosAgendamentoController : ControllerBase
                     type = "account_onboarding",
                     account_onboarding = new
                     {
-                        configurations = new[] { "merchant" },
+                        // Desde 2026-09-30.endive a Stripe determina as configurações de onboarding.
                         collection_options = new { fields = "currently_due", future_requirements = "omit" },
                         refresh_url = frontend + basePath + "?stripe=renovar",
                         return_url = frontend + basePath + "?stripe=retorno"
