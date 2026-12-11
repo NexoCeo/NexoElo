@@ -14,7 +14,7 @@ public sealed class StripeEstornosWorker(IConfiguration config, ILogger<StripeEs
         try
         {
             do {
-                try { await Processar(ct); }
+                try { await Processar(ct); await ConciliarPagamentos(ct); }
                 catch(OperationCanceledException) when(ct.IsCancellationRequested){break;}
                 catch(Exception ex){logger.LogWarning("Fila de estornos Stripe indisponível: {Tipo}",ex.GetType().Name);}
             }while(await timer.WaitForNextTickAsync(ct));
@@ -39,6 +39,52 @@ public sealed class StripeEstornosWorker(IConfiguration config, ILogger<StripeEs
             try {await ProcessarUm(conn,key,id,ct);}
             catch(OperationCanceledException) when(ct.IsCancellationRequested){break;}
             catch(Exception ex){logger.LogWarning("Estorno Stripe do agendamento {Id} aguarda conciliação: {Tipo}",id,ex.GetType().Name);}
+        }
+    }
+    // A confirmação também é recuperada pela API se o webhook atrasar ou falhar.
+    private async Task ConciliarPagamentos(CancellationToken ct)
+    {
+        var key=config["Stripe:SecretKey"];
+        if(string.IsNullOrWhiteSpace(key))return;
+        await using var conn=new NpgsqlConnection(config.GetConnectionString("DefaultConnection"));
+        await conn.OpenAsync(ct);
+        var itens=new List<(int Id,string Conta,string Sessao,long Valor)>();
+        await using(var cmd=new NpgsqlCommand(@"SELECT agendamento_fk,stripe_conta_id,stripe_session_id,valor_centavos
+            FROM pagamentos_agendamento_asaas WHERE provedor='STRIPE' AND metodo='ONLINE' AND status='PENDENTE'
+            AND stripe_conta_id IS NOT NULL AND stripe_session_id IS NOT NULL
+            AND atualizado_em < NOW()-interval '30 seconds' ORDER BY atualizado_em LIMIT 30",conn))
+        await using(var rd=await cmd.ExecuteReaderAsync(ct))
+            while(await rd.ReadAsync(ct))itens.Add((rd.GetInt32(0),rd.GetString(1),rd.GetString(2),rd.GetInt64(3)));
+        foreach(var item in itens)
+        {
+            if(ct.IsCancellationRequested)break;
+            if(!item.Conta.StartsWith("acct_"))continue;
+            var live=key.StartsWith("sk_live_")||key.StartsWith("rk_live_");
+            if((live&&!item.Sessao.StartsWith("cs_live_"))||(!live&&!item.Sessao.StartsWith("cs_test_")))continue;
+            try
+            {
+                using var http=new HttpClient{Timeout=TimeSpan.FromSeconds(20)};
+                http.DefaultRequestHeaders.Authorization=new AuthenticationHeaderValue("Bearer",key);
+                http.DefaultRequestHeaders.Add("Stripe-Account",item.Conta);
+                var checkout=await Chamar(http,HttpMethod.Get,"checkout/sessions/"+Uri.EscapeDataString(item.Sessao),ct);
+                if(Texto(checkout,"id")!=item.Sessao||Texto(checkout,"mode")!="payment"||
+                    Texto(checkout,"client_reference_id")!=item.Id.ToString()||Texto(checkout,"currency")!="brl"||Numero(checkout,"amount_total")!=item.Valor)continue;
+                var intent=Texto(checkout,"payment_intent");
+                var pago=Texto(checkout,"payment_status")=="paid"&&!string.IsNullOrWhiteSpace(intent);
+                var expirado=Texto(checkout,"status")=="expired"&&Texto(checkout,"payment_status")=="unpaid";
+                await using var update=new NpgsqlCommand(@"UPDATE pagamentos_agendamento_asaas SET
+                    status=CASE WHEN @pago THEN 'PAGO' WHEN @expirado THEN 'FALHOU' ELSE status END,
+                    stripe_payment_intent_id=COALESCE(@intent,stripe_payment_intent_id),atualizado_em=NOW()
+                    WHERE agendamento_fk=@id AND stripe_conta_id=@conta AND stripe_session_id=@sessao
+                    AND valor_centavos=@valor AND provedor='STRIPE' AND status='PENDENTE'",conn);
+                update.Parameters.AddWithValue("id",item.Id);update.Parameters.AddWithValue("conta",item.Conta);
+                update.Parameters.AddWithValue("sessao",item.Sessao);update.Parameters.AddWithValue("valor",item.Valor);
+                update.Parameters.AddWithValue("pago",pago);update.Parameters.AddWithValue("expirado",expirado);
+                update.Parameters.Add("intent",NpgsqlTypes.NpgsqlDbType.Varchar).Value=(object?)intent??DBNull.Value;
+                await update.ExecuteNonQueryAsync(ct);
+            }
+            catch(OperationCanceledException) when(ct.IsCancellationRequested){break;}
+            catch(Exception ex){logger.LogWarning("Conciliação Stripe do agendamento {Id}: {Tipo}",item.Id,ex.GetType().Name);}
         }
     }
     private static string? Texto(JsonElement obj,string field)=>obj.TryGetProperty(field,out var v)&&v.ValueKind==JsonValueKind.String?v.GetString():null;
