@@ -34,7 +34,7 @@ public sealed class PagamentosAgendamentoController : ControllerBase
     public sealed record ConfiguracaoPagamentoResponse(string Modalidade, bool OnlineDisponivel,
         bool ContaConectada, string? ContaStripe = null,
         int TarifaCartaoBps = 399, long TarifaCartaoFixaCentavos = 39,
-        int TarifaPixBps = 119, long TarifaPixCentavos = 0, bool PixDisponivel = false, bool CartaoDisponivel = false);
+        int TarifaPixBps = 119, long TarifaPixCentavos = 0, bool PixDisponivel = false, bool CartaoDisponivel = false, StripeConnectSituacao? Situacao = null);
     public sealed record CheckoutRequest(string? Meio, long? TotalEsperadoCentavos = null);
     public sealed record ConectarRequest(string? TipoPessoa = null, bool AutorizaDados = false);
     private sealed record Cobranca(int AgendamentoId, int RecebedorId, int ClienteId, decimal Valor,
@@ -112,35 +112,42 @@ public sealed class PagamentosAgendamentoController : ControllerBase
                 && !string.IsNullOrWhiteSpace(_config["PagamentoAgendamento:ConnectWebhookSecret"]);
         }
     }
-    private async Task<(bool Cartao,bool Pix)> Capacidades(string? accountId)
+    private async Task<StripeConnectSituacao> ConsultarSituacao(string? accountId)
     {
-        if(!ConnectHabilitado || string.IsNullOrWhiteSpace(accountId))return (false,false);
+        if(!ConnectHabilitado)return StripeConnectSituacao.Indisponivel("CONFIGURACAO_INDISPONIVEL");
+        if(string.IsNullOrWhiteSpace(accountId))return StripeConnectSituacao.Indisponivel("NAO_CADASTRADA");
         try
         {
             using var client=new HttpClient {Timeout=TimeSpan.FromSeconds(20)};
             client.DefaultRequestHeaders.Authorization=new AuthenticationHeaderValue("Bearer",Required("Stripe:SecretKey"));
             client.DefaultRequestHeaders.Add("Stripe-Version","2026-11-18.endive");
-            using var response=await client.GetAsync("https://api.stripe.com/v2/core/accounts/"+Uri.EscapeDataString(accountId)+"?include%5B0%5D=configuration.merchant");
-            if(!response.IsSuccessStatusCode)return (false,false);
+            using var response=await client.GetAsync("https://api.stripe.com/v2/core/accounts/"+Uri.EscapeDataString(accountId)+"?include%5B0%5D=configuration.merchant&include%5B1%5D=requirements");
+            if(!response.IsSuccessStatusCode){
+                _logger.LogWarning("Consulta Stripe Connect recusada: HTTP {Status}",(int)response.StatusCode);
+                return StripeConnectSituacao.Indisponivel("CONSULTA_INDISPONIVEL");
+            }
             using var doc=JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-            if(!doc.RootElement.TryGetProperty("configuration",out var configuration)||
-               !configuration.TryGetProperty("merchant",out var merchant)||
-               !merchant.TryGetProperty("capabilities",out var caps))return (false,false);
-            bool Ativa(JsonElement container,string nome)=>container.TryGetProperty(nome,out var v)&&v.ValueKind==JsonValueKind.Object&&v.TryGetProperty("status",out var status)&&status.GetString()=="active";
-            if(!caps.TryGetProperty("stripe_balance",out var balance)||!Ativa(balance,"payouts"))return (false,false);
-            return (Ativa(caps,"card_payments"),Ativa(caps,"pix_payments"));
+            return StripeConnectSituacao.Ler(doc.RootElement);
         }
         catch(Exception ex) when(ex is HttpRequestException or JsonException or TaskCanceledException)
-        {_logger.LogWarning("Consulta Stripe Connect indisponível: {Tipo}",ex.GetType().Name);return (false,false);}
+        {_logger.LogWarning("Consulta Stripe Connect indisponível: {Tipo}",ex.GetType().Name);return StripeConnectSituacao.Indisponivel("CONSULTA_INDISPONIVEL");}
+    }
+    private async Task<(bool Cartao,bool Pix)> Capacidades(string? accountId)
+    {
+        var status=await ConsultarSituacao(accountId);
+        return (status.RepassesAtivos&&status.CartaoAtivo,status.RepassesAtivos&&status.PixAtivo);
     }
     private async Task<bool> ContaApta(string? accountId)
     {var cap=await Capacidades(accountId);return cap.Cartao||cap.Pix;}
     private async Task<ConfiguracaoPagamentoResponse> Resposta(string modalidade,string? conta,bool publica=false)
     {
-        var cap=await Capacidades(conta);var apta=cap.Cartao||cap.Pix;
+        var status=await ConsultarSituacao(conta);
+        var cartao=status.RepassesAtivos&&status.CartaoAtivo;
+        var pix=status.RepassesAtivos&&status.PixAtivo;
+        var apta=cartao||pix;
         if(!apta&&modalidade=="ONLINE")modalidade="PRESENCIAL";
         return new(modalidade,apta&&modalidade is ("ONLINE" or "AMBOS"),apta,publica?null:conta,
-            TarifaPercentualBps(),TarifaFixaCentavos(),TarifaPixBps(),0,cap.Pix,cap.Cartao);
+            TarifaPercentualBps(),TarifaFixaCentavos(),TarifaPixBps(),0,pix,cartao,publica?null:status);
     }
     [HttpGet("configuracao/{recebedorId:int}")]
     [AllowAnonymous]
