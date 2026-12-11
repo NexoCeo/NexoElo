@@ -7,7 +7,8 @@ namespace SaaS.Domain.Models
         public string Nome { get; set; } = string.Empty;
         public string Email { get; set; } = string.Empty;
         public string? Telefone { get; set; }
-        // Opcional: quando ausente, mantém o CNPJ cadastrado.
+        // Opcional: quando ausente, mantém o documento cadastrado.
+        public string? CpfCnpj { get; set; }
         public string? Cnpj { get; set; }
         public IFormFile? FotoPerfil { get; set; }
         public IFormFile? FotoOriginal { get; set; }

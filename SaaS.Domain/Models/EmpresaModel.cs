@@ -9,8 +9,9 @@ namespace SaaS.Domain.Models
         [Column("NOME_FANTASIA")]
         public string? NomeFantasia { get; set; }
 
-        [Column("CNPJ_EMPRESA")]
-        public string? Cnpj { get; set; }
+        [NotMapped]
+        [System.Text.Json.Serialization.JsonIgnore]
+        public string? Cnpj { get => CpfCnpj; set => CpfCnpj = value; }
 
         [Column("USUARIO_FK")]
         public int UsuarioId { get; set; }

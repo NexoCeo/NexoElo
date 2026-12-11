@@ -30,7 +30,7 @@ namespace SaaS.Infrastructure.Persistence.Repositories
                 U.DATA_ALTERACAO_USUARIO,
                 U.CIDADE_FK,
                 E.NOME_FANTASIA,
-                E.CNPJ_EMPRESA
+                U.CPF_CNPJ
             FROM USUARIOS U
             LEFT JOIN ASSINATURAS A ON A.USUARIO_FK = U.ID_USUARIO
             LEFT JOIN EMPRESAS E ON E.USUARIO_FK = U.ID_USUARIO";
@@ -85,14 +85,15 @@ namespace SaaS.Infrastructure.Persistence.Repositories
                 INSERT INTO USUARIOS (
                         NOME_USUARIO, EMAIL_USUARIO, TELEFONE_USUARIO, SLUG_USUARIO, SENHA_USUARIO, FOTO_PERFIL, 
                         TIPO_USUARIO, DATA_CRIACAO_USUARIO, 
-                        DATA_ALTERACAO_USUARIO, CIDADE_FK
+                        DATA_ALTERACAO_USUARIO, CIDADE_FK, CPF_CNPJ
                     )
                     VALUES (
                         @Nome, @Email, @Telefone, @Slug, @Senha, @FotoPerfil, @TipoUsuario,
-                        CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, @CidadeFk
+                        CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, @CidadeFk, @CpfCnpj
                     )
                     RETURNING ID_USUARIO", connection, transaction);
 
+                insertUser.Parameters.AddWithValue("@CpfCnpj", (object?)DocumentoFiscal.Normalizar(usuarioModel.CpfCnpj) ?? DBNull.Value);
                 insertUser.Parameters.AddWithValue("@Nome", usuarioModel.Nome.Trim().ToUpper());
                 insertUser.Parameters.AddWithValue("@Email", (object?)emailNormalizado ?? DBNull.Value);
                 insertUser.Parameters.AddWithValue("@Telefone", (object?)telefoneNormalizado ?? DBNull.Value);
@@ -169,20 +170,11 @@ namespace SaaS.Infrastructure.Persistence.Repositories
                 }
                 else if (tipoUsuario == TipoUsuario.EMPRESA && usuarioModel is EmpresaModel empresa)
                 {
-                    if (!string.IsNullOrEmpty(empresa.Cnpj))
-                    {
-                        empresa.Cnpj = FormatarCNPJ(empresa.Cnpj);
-                    }
-                    else
-                    {
-                        empresa.Cnpj = string.IsNullOrEmpty(empresa.Cnpj) ? null : FormatarCNPJ(empresa.Cnpj);
-                    }
                     var cmdEmpresa = new NpgsqlCommand(@"
-                        INSERT INTO EMPRESAS (USUARIO_FK, NOME_FANTASIA, CNPJ_EMPRESA) 
-                        VALUES (@ID, @Fantasia, @CNPJ)", connection, transaction);
+                        INSERT INTO EMPRESAS (USUARIO_FK, NOME_FANTASIA)
+                        VALUES (@ID, @Fantasia)", connection, transaction);
                     cmdEmpresa.Parameters.AddWithValue("@ID", usuarioModel.Id);
                     cmdEmpresa.Parameters.AddWithValue("@Fantasia", (object?)empresa.NomeFantasia ?? DBNull.Value);
-                    cmdEmpresa.Parameters.AddWithValue("@CNPJ", (object?)empresa.Cnpj ?? DBNull.Value);
                     await cmdEmpresa.ExecuteNonQueryAsync();
 
                     await InserirPrestadorConfig(connection, transaction, usuarioModel.Id);
@@ -663,6 +655,7 @@ namespace SaaS.Infrastructure.Persistence.Repositories
                     SET NOME_USUARIO = @Nome,
                         EMAIL_USUARIO = @Email,
                         TELEFONE_USUARIO = @Telefone,
+                        CPF_CNPJ = CASE WHEN @AtualizarDocumento THEN @Documento ELSE CPF_CNPJ END,
                         FOTO_PERFIL = CASE
                             WHEN @AtualizarFoto THEN @FotoPerfil
                             ELSE FOTO_PERFIL
@@ -670,6 +663,8 @@ namespace SaaS.Infrastructure.Persistence.Repositories
                         DATA_ALTERACAO_USUARIO = CURRENT_TIMESTAMP
                     WHERE ID_USUARIO = @UsuarioId", connection, transaction);
 
+                updateCommand.Parameters.AddWithValue("@AtualizarDocumento", cnpj is not null);
+                updateCommand.Parameters.AddWithValue("@Documento", (object?)DocumentoFiscal.Normalizar(cnpj) ?? DBNull.Value);
                 updateCommand.Parameters.AddWithValue("@Nome", nomeNormalizado);
                 updateCommand.Parameters.AddWithValue("@Email", (object?)emailNormalizado ?? DBNull.Value);
                 updateCommand.Parameters.AddWithValue(
@@ -688,20 +683,16 @@ namespace SaaS.Infrastructure.Persistence.Repositories
                 }
 
                 // Nome fantasia acompanha o nome do perfil, como no fluxo existente.
-                // CNPJ só é alterado quando informado explicitamente pelo titular da empresa.
+                // O documento é persistido exclusivamente em USUARIOS.
                 await using (var empresaCommand = new NpgsqlCommand(@"
                     UPDATE EMPRESAS E
-                    SET NOME_FANTASIA = @Nome,
-                        CNPJ_EMPRESA = CASE WHEN @AtualizarCnpj THEN @Cnpj ELSE E.CNPJ_EMPRESA END
+                    SET NOME_FANTASIA = @Nome
                     FROM USUARIOS U
                     WHERE E.USUARIO_FK = U.ID_USUARIO
                       AND U.ID_USUARIO = @UsuarioId
                       AND U.TIPO_USUARIO = 'EMPRESA'", connection, transaction))
                 {
                     empresaCommand.Parameters.AddWithValue("@Nome", nomeNormalizado);
-                    empresaCommand.Parameters.AddWithValue("@AtualizarCnpj", cnpj is not null);
-                    empresaCommand.Parameters.AddWithValue("@Cnpj",
-                        (object?)(cnpj is not null ? FormatarCNPJ(cnpj) : null) ?? DBNull.Value);
                     empresaCommand.Parameters.AddWithValue("@UsuarioId", usuarioId);
                     await empresaCommand.ExecuteNonQueryAsync();
                 }
@@ -782,12 +773,11 @@ namespace SaaS.Infrastructure.Persistence.Repositories
                 ? new EmpresaModel
                 {
                     NomeFantasia = reader.IsDBNull(reader.GetOrdinal("NOME_FANTASIA"))
-                        ? null : reader.GetString(reader.GetOrdinal("NOME_FANTASIA")),
-                    Cnpj = reader.IsDBNull(reader.GetOrdinal("CNPJ_EMPRESA"))
-                        ? null : reader.GetString(reader.GetOrdinal("CNPJ_EMPRESA"))
+                        ? null : reader.GetString(reader.GetOrdinal("NOME_FANTASIA"))
                 }
                 : new UsuarioModel();
 
+            usuario.CpfCnpj = reader.IsDBNull(reader.GetOrdinal("CPF_CNPJ")) ? null : reader.GetString(reader.GetOrdinal("CPF_CNPJ"));
             usuario.Id = reader.GetInt32(reader.GetOrdinal("ID_USUARIO"));
             usuario.Nome = reader.GetString(reader.GetOrdinal("NOME_USUARIO"));
             usuario.Email = reader.IsDBNull(reader.GetOrdinal("EMAIL_USUARIO")) ? null : reader.GetString(reader.GetOrdinal("EMAIL_USUARIO"));

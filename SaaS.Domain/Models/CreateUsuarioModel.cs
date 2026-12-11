@@ -22,6 +22,7 @@ namespace SaaS.Domain.Models
         public decimal? Latitude { get; set; }
         public decimal? Longitude { get; set; }
         public int? EmpresaId { get; set; }
+        public string? CpfCnpj { get; set; }
         public string? Cnpj { get; set; }
         public string? NomeFantasia { get; set; }
     }

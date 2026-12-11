@@ -212,6 +212,9 @@ namespace SaaS.Api.Controllers
                     caminhoFoto = await SalvarFotoComOriginalAsync(createUsuario.FotoPerfil, createUsuario.FotoOriginal);
                 }
 
+                var documento = DocumentoFiscal.Normalizar(createUsuario.CpfCnpj ?? createUsuario.Cnpj);
+                if (documento is not null && tipoUsuario is not (TipoUsuario.EMPRESA or TipoUsuario.AUTONOMO))
+                    return BadRequest("Documento disponível somente para Empresa e Autônomo.");
                 var novoUsuario = tipoUsuario == TipoUsuario.EMPRESA
                 ? new EmpresaModel
                 {
@@ -227,7 +230,7 @@ namespace SaaS.Api.Controllers
                     DataCriacao = createUsuario.DataCriacao,
                     DataAlteracao = createUsuario.DataAlteracao,
                     CidadeFk = createUsuario.CidadeFk,
-                    Cnpj = createUsuario.Cnpj,
+                    CpfCnpj = documento,
                     NomeFantasia = createUsuario.NomeFantasia
                 }
                 : new UsuarioModel
@@ -244,6 +247,7 @@ namespace SaaS.Api.Controllers
                     DataCriacao = createUsuario.DataCriacao,
                     DataAlteracao = createUsuario.DataAlteracao,
                     CidadeFk = createUsuario.CidadeFk,
+                    CpfCnpj = documento,
                 };
 
                 var usuarioCriado = await _usuarioRepository.InserirUsuario(
@@ -635,22 +639,25 @@ namespace SaaS.Api.Controllers
                 if (usuarioAtual == null)
                     return NotFound("Usuario nao encontrado.");
 
-                if (request.Cnpj is not null)
+                var documento = request.CpfCnpj ?? request.Cnpj;
+                // Form binding may convert an empty field to null. Presence means explicit removal.
+                if (documento is null && Request.HasFormContentType &&
+                    (Request.Form.ContainsKey(nameof(request.CpfCnpj)) || Request.Form.ContainsKey(nameof(request.Cnpj))))
+                    documento = "";
+                if (documento is not null)
                 {
-                    if (usuarioAtual.TipoUsuario != TipoUsuario.EMPRESA)
-                        return BadRequest("Somente contas de empresa podem alterar o CNPJ.");
-
-                    if (!CnpjValido(request.Cnpj))
-                        return BadRequest("Informe um CNPJ valido, numerico ou alfanumerico.");
+                    if (usuarioAtual.TipoUsuario is not (TipoUsuario.EMPRESA or TipoUsuario.AUTONOMO))
+                        return BadRequest("Somente Empresa e Autônomo podem alterar o documento.");
+                    documento = DocumentoFiscal.Normalizar(documento) ?? "";
                 }
 
                 caminhoFoto = await SalvarFotoComOriginalAsync(request.FotoPerfil, request.FotoOriginal);
                 var atualizarFoto = caminhoFoto != null;
-                var atualizado = request.Cnpj is null
+                var atualizado = documento is null
                     ? await _usuarioRepository.AtualizarPerfilUsuario(
                         id, request.Nome, request.Email, request.Telefone, caminhoFoto, atualizarFoto)
                     : await _usuarioRepository.AtualizarPerfilUsuario(
-                        id, request.Nome, request.Email, request.Telefone, caminhoFoto, atualizarFoto, request.Cnpj);
+                        id, request.Nome, request.Email, request.Telefone, caminhoFoto, atualizarFoto, documento);
 
                 if (atualizado == null)
                 {
@@ -675,37 +682,6 @@ namespace SaaS.Api.Controllers
             }
         }
 
-        // Modelo numerico e novo formato alfanumerico: ASCII - 48 e modulo 11.
-        private static bool CnpjValido(string valor)
-        {
-            var texto = valor.Trim().ToUpperInvariant();
-            if (texto.Any(c => !(c >= '0' && c <= '9') &&
-                               !(c >= 'A' && c <= 'Z') &&
-                               c != '.' && c != '/' && c != '-' && c != ' '))
-                return false;
-
-            var cnpj = new string(texto.Where(c => c != '.' && c != '/' && c != '-' && c != ' ').ToArray());
-            if (cnpj.Length != 14 ||
-                cnpj.Take(12).Any(c => !((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z'))) ||
-                cnpj.Skip(12).Any(c => c < '0' || c > '9') ||
-                cnpj.Take(12).All(c => c == cnpj[0]))
-                return false;
-
-            static int Digito(string caracteres, int[] pesos)
-            {
-                var soma = pesos.Select((peso, indice) =>
-                    (caracteres[indice] - 48) * peso).Sum();
-                var resto = soma % 11;
-                return resto < 2 ? 0 : 11 - resto;
-            }
-
-            var pesosPrimeiro = new[] { 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2 };
-            var pesosSegundo = new[] { 6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2 };
-
-            return cnpj[12] - '0' == Digito(cnpj, pesosPrimeiro) &&
-                   cnpj[13] - '0' == Digito(cnpj, pesosSegundo);
-        }
-
         private static object CriarRespostaUsuario(UsuarioModel usuario)
         {
             return new
@@ -718,7 +694,8 @@ namespace SaaS.Api.Controllers
                 usuario.FotoPerfil,
                 usuario.TipoUsuario,
                 NomeFantasia = (usuario as EmpresaModel)?.NomeFantasia,
-                Cnpj = (usuario as EmpresaModel)?.Cnpj,
+                usuario.CpfCnpj,
+                Cnpj = usuario.CpfCnpj?.Length == 14 ? usuario.CpfCnpj : null,
                 usuario.AssinaturaAtiva,
                 usuario.DataFimAssinatura,
                 usuario.CidadeFk,

@@ -263,8 +263,8 @@ public sealed class PagamentosAgendamentoController : ControllerBase
                 }
                 if(dados is null)
                 {
-                    await using var perfil=new NpgsqlCommand(@"SELECT U.NOME_USUARIO,U.EMAIL_USUARIO,U.TELEFONE_USUARIO,E.CNPJ_EMPRESA
-                        FROM USUARIOS U LEFT JOIN EMPRESAS E ON E.USUARIO_FK=U.ID_USUARIO
+                    await using var perfil=new NpgsqlCommand(@"SELECT U.NOME_USUARIO,U.EMAIL_USUARIO,U.TELEFONE_USUARIO,U.CPF_CNPJ
+                        FROM USUARIOS U
                         WHERE U.ID_USUARIO=@id AND U.TIPO_USUARIO IN ('EMPRESA','AUTONOMO')",conn);
                     perfil.Parameters.AddWithValue("id",id);
                     await using var rd=await perfil.ExecuteReaderAsync();

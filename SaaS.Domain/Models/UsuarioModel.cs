@@ -17,6 +17,10 @@ namespace SaaS.Domain.Models
         [Column("EMAIL_USUARIO")]
         public string? Email { get; set; }
 
+        [System.Text.Json.Serialization.JsonIgnore]
+        [Column("CPF_CNPJ")]
+        public string? CpfCnpj { get; set; }
+
         [Column("TELEFONE_USUARIO")]
         public string? Telefone { get; set; }
 
