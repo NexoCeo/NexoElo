@@ -45,7 +45,7 @@ public sealed class RelatoriosTests
                 Conteudo = Encoding.ASCII.GetBytes("%PDF-test")
             });
 
-        var controller = new RelatoriosController(service.Object, CriarAcesso("PREMIUM"))
+        var controller = new RelatoriosController(service.Object, CriarAcesso("PREMIUM"), Microsoft.Extensions.Logging.Abstractions.NullLogger<RelatoriosController>.Instance)
         {
             ControllerContext = CriarContexto(7)
         };
@@ -64,7 +64,7 @@ public sealed class RelatoriosTests
     [Fact]
     public async Task ControllerRejeitaTipoEPeriodoInvalidos()
     {
-        var controller = new RelatoriosController(Mock.Of<IRelatorioService>(), CriarAcesso("PREMIUM"))
+        var controller = new RelatoriosController(Mock.Of<IRelatorioService>(), CriarAcesso("PREMIUM"), Microsoft.Extensions.Logging.Abstractions.NullLogger<RelatoriosController>.Instance)
         {
             ControllerContext = CriarContexto(7)
         };
@@ -96,6 +96,47 @@ public sealed class RelatoriosTests
         Assert.EndsWith("-2026-08.pdf", arquivo.NomeArquivo);
         Assert.True(arquivo.Conteudo.Length > 500);
         Assert.Equal("%PDF", Encoding.ASCII.GetString(arquivo.Conteudo, 0, 4));
+    }
+
+    [Theory]
+    [InlineData(TipoRelatorio.FINANCEIRO)]
+    [InlineData(TipoRelatorio.SERVICOS)]
+    [InlineData(TipoRelatorio.AGENDA_E_OCUPACAO)]
+    [InlineData(TipoRelatorio.CLIENTES)]
+    [InlineData(TipoRelatorio.DESEMPENHO_GERAL)]
+    [InlineData(TipoRelatorio.NEXO_INSIGHTS)]
+    public async Task ServiceGeraPdfValidoSemMovimentacao(TipoRelatorio tipo)
+    {
+        var repository = new Mock<IRelatorioRepository>();
+        repository.Setup(x => x.ObterRelatorioMensalAsync(7, 2026, 8))
+            .ReturnsAsync(new RelatorioMensalModel
+            {
+                ResponsavelNome = "Autônomo Teste",
+                ResponsavelTipo = "AUTONOMO",
+                PeriodoInicio = new DateTime(2026, 8, 1),
+                PeriodoFim = new DateTime(2026, 8, 31)
+            });
+        var arquivo = await new RelatorioService(repository.Object).GerarRelatorioAsync(7, tipo, 2026, 8);
+        Assert.True(arquivo.Conteudo.Length > 500);
+        Assert.Equal("%PDF", Encoding.ASCII.GetString(arquivo.Conteudo, 0, 4));
+    }
+
+    [Fact]
+    public async Task FalhaDeGeracaoRetornaReferenciaSemDetalhesInternos()
+    {
+        var service = new Mock<IRelatorioService>();
+        service.Setup(x => x.GerarRelatorioAsync(7, TipoRelatorio.FINANCEIRO, 2026, 8))
+            .ThrowsAsync(new InvalidOperationException("detalhe interno"));
+        var controller = new RelatoriosController(service.Object, CriarAcesso("PREMIUM"),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<RelatoriosController>.Instance)
+        { ControllerContext = CriarContexto(7) };
+        controller.HttpContext.TraceIdentifier = "relatorio-teste";
+        var result = Assert.IsType<ObjectResult>(await controller.GerarRelatorio("financeiro", 2026, 8));
+        Assert.Equal(500, result.StatusCode);
+        var json = System.Text.Json.JsonSerializer.Serialize(result.Value);
+        Assert.Contains("relatorio-teste", json);
+        Assert.Contains("RELATORIO_GERACAO", json);
+        Assert.DoesNotContain("detalhe interno", json);
     }
 
     [Theory]
@@ -176,7 +217,7 @@ public sealed class RelatoriosTests
         var service = new Mock<IRelatorioService>();
         service.Setup(x => x.GerarRelatorioAsync(7, It.IsAny<TipoRelatorio>(), 2026, 8))
             .ReturnsAsync(new RelatorioArquivoModel { NomeArquivo = "teste.pdf", Conteudo = [1,2,3] });
-        var controller = new RelatoriosController(service.Object, CriarAcesso(plano)) { ControllerContext = CriarContexto(7) };
+        var controller = new RelatoriosController(service.Object, CriarAcesso(plano), Microsoft.Extensions.Logging.Abstractions.NullLogger<RelatoriosController>.Instance) { ControllerContext = CriarContexto(7) };
         var result = await controller.GerarRelatorio(rota, 2026, 8);
         if (permitido) Assert.IsType<FileContentResult>(result);
         else Assert.Equal(403, Assert.IsType<ObjectResult>(result).StatusCode);

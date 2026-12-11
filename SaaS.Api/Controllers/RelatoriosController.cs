@@ -15,11 +15,13 @@ public sealed class RelatoriosController : ControllerBase
 {
     private readonly IRelatorioService _relatorioService;
     private readonly PlanoAcessoService _planos;
+    private readonly ILogger<RelatoriosController> _logger;
 
-    public RelatoriosController(IRelatorioService relatorioService, PlanoAcessoService planos)
+    public RelatoriosController(IRelatorioService relatorioService, PlanoAcessoService planos, ILogger<RelatoriosController> logger)
     {
         _relatorioService = relatorioService;
         _planos = planos;
+        _logger = logger;
     }
 
     [HttpGet("periodos-disponiveis")]
@@ -86,9 +88,11 @@ public sealed class RelatoriosController : ControllerBase
         {
             return BadRequest(new { erro = ex.Message });
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            return StatusCode(500, new { erro = "Não foi possível gerar o relatório." });
+            _logger.LogError(ex, "Falha ao gerar relatório. UsuarioId={UsuarioId}; Tipo={Tipo}; Ano={Ano}; Mes={Mes}; Inicio={Inicio}; Fim={Fim}; TraceId={TraceId}",
+                usuarioId, tipoRelatorio, ano, mes, inicio, fim, HttpContext.TraceIdentifier);
+            return StatusCode(500, new { erro = "Não foi possível gerar o relatório.", codigo = "RELATORIO_GERACAO", referencia = HttpContext.TraceIdentifier });
         }
     }
 }
