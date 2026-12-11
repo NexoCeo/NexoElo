@@ -7,7 +7,7 @@ public static class StripeConnectPrefill
     {
         var doc=Regex.Replace(documento??"","[^0-9A-Za-z]","").ToUpperInvariant();
         var cpf=Regex.IsMatch(doc,@"^[0-9]{11}$");
-        var cnpj=Regex.IsMatch(doc,@"^[0-9]{14}$");
+        var cnpj=Regex.IsMatch(doc,@"^[A-Z0-9]{12}[0-9]{2}$");
         var pj=cnpj || (!cpf && (tipo=="PJ" || (tipo!="PF"&&papel=="EMPRESA")));
         if((cpf&&tipo=="PJ")||(cnpj&&tipo=="PF"))throw new ArgumentException("O tipo de pessoa deve corresponder ao CPF/CNPJ cadastrado no perfil.");
         var identity=new Dictionary<string,object>{{"country","br"},{"entity_type",pj?"company":"individual"}};
@@ -22,7 +22,7 @@ public static class StripeConnectPrefill
             var business=new Dictionary<string,object>();
             // Nome de autônomo pode ser fantasia; não presumir razão social.
             if(papel=="EMPRESA"&&!string.IsNullOrWhiteSpace(nome))business["registered_name"]=nome;
-            if(cnpj)business["id_numbers"]=new[]{new {type="br_cnpj",value=doc}};
+            if(cnpj&&Regex.IsMatch(doc,@"^[0-9]{14}$"))business["id_numbers"]=new[]{new {type="br_cnpj",value=doc}};
             if(business.Count>0)identity["business_details"]=business;
         }else{
             var individual=new Dictionary<string,object>();
