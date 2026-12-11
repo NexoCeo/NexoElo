@@ -30,6 +30,9 @@ namespace SaaS.Application.Interfaces.Repositories
             string? fotoPerfil,
             bool atualizarFoto,
             string cnpj);
+        Task<UsuarioModel?> AtualizarPerfilEmpresa(
+            int usuarioId, string nomeFantasia, string email, string? telefone,
+            string? fotoPerfil, bool atualizarFoto, string? documento, string? razaoSocial);
         Task AtualizarSenhaHash(int usuarioId, string senhaHash);
         Task<UsuarioModel?> ListarUsuarioPorLogin(string login);
         Task<UsuarioModel?> ListarUsuarioPorEmail(string email);

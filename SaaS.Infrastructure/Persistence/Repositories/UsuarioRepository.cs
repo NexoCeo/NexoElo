@@ -30,6 +30,7 @@ namespace SaaS.Infrastructure.Persistence.Repositories
                 U.DATA_ALTERACAO_USUARIO,
                 U.CIDADE_FK,
                 E.NOME_FANTASIA,
+                to_jsonb(E)->>'razao_social' AS RAZAO_SOCIAL,
                 CASE WHEN to_jsonb(U) ? 'cpf_cnpj' THEN to_jsonb(U)->>'cpf_cnpj'
                      ELSE to_jsonb(E)->>'cnpj_empresa' END AS CPF_CNPJ
             FROM USUARIOS U
@@ -625,6 +626,12 @@ namespace SaaS.Infrastructure.Persistence.Repositories
             string cnpj) =>
             AtualizarPerfilUsuarioInterno(usuarioId, nome, email, telefone, fotoPerfil, atualizarFoto, cnpj);
 
+        public Task<UsuarioModel?> AtualizarPerfilEmpresa(
+            int usuarioId, string nomeFantasia, string email, string? telefone,
+            string? fotoPerfil, bool atualizarFoto, string? documento, string? razaoSocial) =>
+            AtualizarPerfilUsuarioInterno(usuarioId, nomeFantasia, email, telefone, fotoPerfil, atualizarFoto,
+                documento, nomeFantasia, razaoSocial);
+
         private async Task<UsuarioModel?> AtualizarPerfilUsuarioInterno(
             int usuarioId,
             string nome,
@@ -632,7 +639,7 @@ namespace SaaS.Infrastructure.Persistence.Repositories
             string? telefone,
             string? fotoPerfil,
             bool atualizarFoto,
-            string? cnpj)
+            string? cnpj, string? nomeFantasia = null, string? razaoSocial = null)
         {
             if (usuarioId <= 0)
                 throw new ArgumentException("Usuario invalido.");
@@ -683,19 +690,21 @@ namespace SaaS.Infrastructure.Persistence.Repositories
                     return null;
                 }
 
-                // Nome fantasia acompanha o nome do perfil, como no fluxo existente.
-                // O documento é persistido exclusivamente em USUARIOS.
-                await using (var empresaCommand = new NpgsqlCommand(@"
-                    UPDATE EMPRESAS E
-                    SET NOME_FANTASIA = @Nome
-                    FROM USUARIOS U
-                    WHERE E.USUARIO_FK = U.ID_USUARIO
-                      AND U.ID_USUARIO = @UsuarioId
-                      AND U.TIPO_USUARIO = 'EMPRESA'", connection, transaction))
+                // Nome comercial e razão social são independentes. Não sobrescrever
+                // o nome fantasia em uma edição legada de contatos ou de foto.
+                if (nomeFantasia is not null)
                 {
-                    empresaCommand.Parameters.AddWithValue("@Nome", nomeNormalizado);
+                    await using var empresaCommand = new NpgsqlCommand(
+                        razaoSocial is null
+                            ? "UPDATE EMPRESAS SET NOME_FANTASIA=@Fantasia WHERE USUARIO_FK=@UsuarioId"
+                            : "UPDATE EMPRESAS SET NOME_FANTASIA=@Fantasia, RAZAO_SOCIAL=@Razao WHERE USUARIO_FK=@UsuarioId",
+                        connection, transaction);
+                    empresaCommand.Parameters.AddWithValue("@Fantasia", nomeFantasia.Trim());
                     empresaCommand.Parameters.AddWithValue("@UsuarioId", usuarioId);
-                    await empresaCommand.ExecuteNonQueryAsync();
+                    if (razaoSocial is not null)
+                        empresaCommand.Parameters.AddWithValue("@Razao", (object?) (string.IsNullOrWhiteSpace(razaoSocial) ? null : razaoSocial.Trim()) ?? DBNull.Value);
+                    if (await empresaCommand.ExecuteNonQueryAsync() != 1)
+                        throw new ArgumentException("Cadastro da empresa não encontrado.");
                 }
 
                 await using var selectCommand = new NpgsqlCommand(
@@ -774,7 +783,9 @@ namespace SaaS.Infrastructure.Persistence.Repositories
                 ? new EmpresaModel
                 {
                     NomeFantasia = reader.IsDBNull(reader.GetOrdinal("NOME_FANTASIA"))
-                        ? null : reader.GetString(reader.GetOrdinal("NOME_FANTASIA"))
+                        ? null : reader.GetString(reader.GetOrdinal("NOME_FANTASIA")),
+                    RazaoSocial = reader.IsDBNull(reader.GetOrdinal("RAZAO_SOCIAL"))
+                        ? null : reader.GetString(reader.GetOrdinal("RAZAO_SOCIAL"))
                 }
                 : new UsuarioModel();
 

@@ -639,6 +639,20 @@ namespace SaaS.Api.Controllers
                 if (usuarioAtual == null)
                     return NotFound("Usuario nao encontrado.");
 
+                var fantasia = request.NomeFantasia;
+                var razao = request.RazaoSocial;
+                if (Request.HasFormContentType && Request.Form.ContainsKey(nameof(request.RazaoSocial)) && razao is null)
+                    razao = "";
+                if (fantasia is not null || razao is not null)
+                {
+                    if (usuarioAtual is not EmpresaModel empresa)
+                        return BadRequest("Razão social e nome fantasia separados são exclusivos de Empresa.");
+                    fantasia ??= string.IsNullOrWhiteSpace(empresa.NomeFantasia) ? empresa.Nome : empresa.NomeFantasia;
+                    if (string.IsNullOrWhiteSpace(fantasia))
+                        return BadRequest("Informe o nome fantasia.");
+                    if (fantasia.Trim().Length > 200 || (razao?.Trim().Length ?? 0) > 255)
+                        return BadRequest("Nome fantasia ou razão social excede o tamanho permitido.");
+                }
                 var documento = request.CpfCnpj ?? request.Cnpj;
                 // Form binding may convert an empty field to null. Presence means explicit removal.
                 if (documento is null && Request.HasFormContentType &&
@@ -653,7 +667,9 @@ namespace SaaS.Api.Controllers
 
                 caminhoFoto = await SalvarFotoComOriginalAsync(request.FotoPerfil, request.FotoOriginal);
                 var atualizarFoto = caminhoFoto != null;
-                var atualizado = documento is null
+                var atualizado = fantasia is not null
+                    ? await _usuarioRepository.AtualizarPerfilEmpresa(id, fantasia, request.Email, request.Telefone, caminhoFoto, atualizarFoto, documento, razao)
+                    : documento is null
                     ? await _usuarioRepository.AtualizarPerfilUsuario(
                         id, request.Nome, request.Email, request.Telefone, caminhoFoto, atualizarFoto)
                     : await _usuarioRepository.AtualizarPerfilUsuario(
@@ -694,6 +710,7 @@ namespace SaaS.Api.Controllers
                 usuario.FotoPerfil,
                 usuario.TipoUsuario,
                 NomeFantasia = (usuario as EmpresaModel)?.NomeFantasia,
+                RazaoSocial = (usuario as EmpresaModel)?.RazaoSocial,
                 usuario.CpfCnpj,
                 Cnpj = usuario.CpfCnpj?.Length == 14 ? usuario.CpfCnpj : null,
                 usuario.AssinaturaAtiva,

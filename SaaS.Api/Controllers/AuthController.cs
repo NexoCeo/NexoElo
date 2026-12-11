@@ -51,6 +51,7 @@ namespace SaaS.Api.Controllers
                 {
                     usuario.Id,
                     usuario.Nome,
+                    NomeFantasia = (usuario as EmpresaModel)?.NomeFantasia,
                     usuario.Email,
                     usuario.Telefone,
                     usuario.Slug,

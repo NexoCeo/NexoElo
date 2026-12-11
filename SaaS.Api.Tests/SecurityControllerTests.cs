@@ -450,6 +450,22 @@ public class SecurityControllerTests
             ok.Value!.GetType().GetProperty("Nome")!.GetValue(ok.Value));
     }
 
+    [Fact]
+    public async Task AtualizarPerfilEmpresaSeparaRazaoSocialDoNomeFantasia()
+    {
+        var repository = new Mock<IUsuarioRepository>();
+        var empresa = new EmpresaModel { Id = 7, Nome = "Loja", NomeFantasia = "Loja", TipoUsuario = SaaS.Domain.Enums.TipoUsuario.EMPRESA };
+        repository.Setup(x => x.ListarUsuarioPorId(7)).ReturnsAsync(empresa);
+        repository.Setup(x => x.AtualizarPerfilEmpresa(7, "Nova Loja", "empresa@mail.com", null, null, false, null, "Razão Comercial Ltda"))
+            .ReturnsAsync(new EmpresaModel { Id = 7, Nome = "Nova Loja", NomeFantasia = "Nova Loja", RazaoSocial = "Razão Comercial Ltda", TipoUsuario = SaaS.Domain.Enums.TipoUsuario.EMPRESA });
+        var controller = new UsuarioController(repository.Object, Mock.Of<ILocalizacaoCadastroService>(), Mock.Of<IEmailService>())
+        { ControllerContext = CriarContexto(7, "EMPRESA") };
+        var result = Assert.IsType<OkObjectResult>(await controller.AtualizarPerfil(7, new UpdatePerfilModel
+        { Nome = "Nova Loja", NomeFantasia = "Nova Loja", RazaoSocial = "Razão Comercial Ltda", Email = "empresa@mail.com" }));
+        Assert.Equal("Nova Loja", result.Value!.GetType().GetProperty("NomeFantasia")!.GetValue(result.Value));
+        Assert.Equal("Razão Comercial Ltda", result.Value.GetType().GetProperty("RazaoSocial")!.GetValue(result.Value));
+    }
+
     [Theory]
     [InlineData("27.019.954/0001-00")]
     [InlineData("12.ABC.345/01DE-35")]
