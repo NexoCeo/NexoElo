@@ -19,6 +19,36 @@ namespace SaaS.Api.Tests;
 
 public sealed class RelatoriosTests
 {
+    [Theory]
+    [InlineData("JOÃO VITOR", "João Vitor")]
+    [InlineData(" CLIENTE   TESTE 1 ", "Cliente Teste 1")]
+    [InlineData("MARIA DA SILVA", "Maria da Silva")]
+    [InlineData("NexoCeo", "NexoCeo")]
+    [InlineData("iFood", "iFood")]
+    public void NormalizacaoDeNomesMantemGrafiaEAcentos(string entrada, string esperado)
+    {
+        var metodo = typeof(RelatorioService).GetMethod("NormalizarNome", BindingFlags.Static | BindingFlags.NonPublic)!;
+        Assert.Equal(esperado, metodo.Invoke(null, [entrada]));
+    }
+
+    [Theory]
+    [InlineData("CONCLUIDO", "NAO_INFORMADO", "PAGO", null, 50)]
+    [InlineData("CONCLUIDO", "PENDENTE", "PAGO", 45, 50)]
+    [InlineData("CONCLUIDO", "REEMBOLSADO", "PAGO", 45, 50)]
+    [InlineData("CONCLUIDO", "PAGO", "PAGO", 55, 55)]
+    [InlineData("CANCELADO", "NAO_INFORMADO", "SEM_REGISTRO", null, null)]
+    [InlineData("AGENDADO", "PENDENTE", "PENDENTE", 50, 50)]
+    [InlineData("AGENDADO", "PAGO", "PAGO", 50, 50)]
+    public void RelatorioConsideraConcluidosPagosSemAlterarRegistroFinanceiro(string status, string pagamento, string esperado, int? registrado, int? valorEsperado)
+    {
+        var item = new RelatorioAgendamentoItemModel { Status = status, PagamentoStatus = pagamento, PagamentoValor = registrado, Valor = 50 };
+        var flags = BindingFlags.Static | BindingFlags.NonPublic;
+        Assert.Equal(esperado, typeof(RelatorioService).GetMethod("SituacaoPagamento", flags)!.Invoke(null, [item]));
+        var valor = (decimal?)typeof(RelatorioService).GetMethod("ValorConsideradoPagamento", flags)!.Invoke(null, [item]);
+        Assert.Equal((decimal?)valorEsperado, valor);
+        Assert.Equal(pagamento, item.PagamentoStatus);
+    }
+
     [Fact]
     public void ControllerPermiteSomenteEmpresaEAutonomo()
     {

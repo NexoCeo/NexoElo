@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.RegularExpressions;
 using QuestPDF.Fluent;
 using QuestPDF.Helpers;
 using QuestPDF.Infrastructure;
@@ -61,6 +62,61 @@ public sealed class RelatorioService : IRelatorioService
     private static string L(string label) =>
         IsEnglish && EnglishLabels.TryGetValue(label, out var translation) ? translation : label;
     private static CultureInfo NumeroCulture => IsEnglish ? CultureInfo.GetCultureInfo("en-US") : CulturaBrasil;
+
+    // Same display convention as formatPersonName in the frontend.
+    private static string NormalizarNome(string? valor)
+    {
+        var nome = Regex.Replace(valor?.Trim() ?? "", @"\s+", " ");
+        if (nome.Length == 0) return nome;
+        var minusculo = nome.ToLower(CulturaBrasil);
+        if (nome != nome.ToUpper(CulturaBrasil) && nome != minusculo) return nome;
+        var capitalizado = Regex.Replace(minusculo, @"(^|[\s'’\-])(\p{L})",
+            m => m.Groups[1].Value + m.Groups[2].Value.ToUpper(CulturaBrasil));
+        var palavras = capitalizado.Split(' ');
+        for (var i = 1; i < palavras.Length; i++)
+            if (palavras[i].ToLower(CulturaBrasil) is "de" or "da" or "do" or "das" or "dos" or "e")
+                palavras[i] = palavras[i].ToLower(CulturaBrasil);
+        return string.Join(" ", palavras);
+    }
+
+    private static string NormalizarServicos(string valor) =>
+        string.Join(" + ", valor.Split(" + ", StringSplitOptions.None).Select(NormalizarNome));
+
+    // Operational reporting rule: completion means paid. This does not
+    // change the actual gateway status or create payment transactions.
+    private static string SituacaoPagamento(RelatorioAgendamentoItemModel item)
+    {
+        if (string.Equals(item.Status?.Trim(), "CONCLUIDO", StringComparison.OrdinalIgnoreCase))
+            return "PAGO";
+
+        return item.PagamentoStatus?.Trim().ToUpperInvariant() switch
+        {
+            "PAGO" => "PAGO",
+            "PENDENTE" => "PENDENTE",
+            "FALHOU" => "FALHOU",
+            "REEMBOLSADO" => "REEMBOLSADO",
+            _ => "SEM_REGISTRO"
+        };
+    }
+
+    private static decimal? ValorConsideradoPagamento(RelatorioAgendamentoItemModel item)
+    {
+        // Only use a recorded amount as paid when its payment is actually
+        // marked paid. Otherwise use the service value for completed visits.
+        if (string.Equals(item.Status?.Trim(), "CONCLUIDO", StringComparison.OrdinalIgnoreCase))
+            return string.Equals(item.PagamentoStatus?.Trim(), "PAGO", StringComparison.OrdinalIgnoreCase)
+                ? item.PagamentoValor ?? item.Valor : item.Valor;
+        return item.PagamentoValor;
+    }
+
+    private static string RotuloPagamento(string status) => status switch
+    {
+        "PAGO" => Texto("Pago", "Paid"),
+        "PENDENTE" => Texto("Pendente", "Pending"),
+        "FALHOU" => Texto("Falhou", "Failed"),
+        "REEMBOLSADO" => Texto("Reembolsado", "Refunded"),
+        _ => Texto("Sem pagamento registrado", "No payment recorded")
+    };
 
     private readonly IRelatorioRepository _relatorioRepository;
 
@@ -136,7 +192,7 @@ public sealed class RelatorioService : IRelatorioService
                 .FontSize(22)
                 .SemiBold()
                 .FontColor(CorPrimaria);
-            column.Item().Text(dados.ResponsavelNome)
+            column.Item().Text(NormalizarNome(dados.ResponsavelNome))
                 .FontSize(12)
                 .SemiBold();
             column.Item().Text(
@@ -209,7 +265,7 @@ public sealed class RelatorioService : IRelatorioService
 
         column.Item().Element(container => ComporIndicadores(container,
         [
-            (L("Mais realizado"), maisRealizado?.Nome ?? L("Sem dados")),
+            (L("Mais realizado"), maisRealizado is null ? L("Sem dados") : NormalizarServicos(maisRealizado.Nome)),
             (L("Execuções"), dados.TotalConcluidos.ToString(NumeroCulture)),
             (L("Serviços ativos"), dados.Servicos.Count.ToString(NumeroCulture)),
             (L("Faturamento"), FormatarMoeda(dados.FaturamentoTotal))
@@ -253,7 +309,7 @@ public sealed class RelatorioService : IRelatorioService
                     : 0;
 
                 table.Cell().Element(CelulaTabela).Text((index + 1).ToString(NumeroCulture));
-                table.Cell().Element(CelulaTabela).Text(servico.Nome);
+                table.Cell().Element(CelulaTabela).Text(NormalizarServicos(servico.Nome));
                 table.Cell().Element(CelulaTabela).Text(
                     servico.QuantidadeConcluida.ToString(NumeroCulture));
                 table.Cell().Element(CelulaTabela).Text(
@@ -308,9 +364,9 @@ public sealed class RelatorioService : IRelatorioService
             {
                 table.Cell().Element(CelulaTabela).Text(
                     item.DataAgendamento.ToString(IsEnglish ? "MM/dd HH:mm" : "dd/MM HH:mm"));
-                table.Cell().Element(CelulaTabela).Text(item.ClienteNome);
-                table.Cell().Element(CelulaTabela).Text(item.PrestadorNome);
-                table.Cell().Element(CelulaTabela).Text(item.ServicoNome);
+                table.Cell().Element(CelulaTabela).Text(NormalizarNome(item.ClienteNome));
+                table.Cell().Element(CelulaTabela).Text(NormalizarNome(item.PrestadorNome));
+                table.Cell().Element(CelulaTabela).Text(NormalizarServicos(item.ServicoNome));
                 table.Cell().Element(CelulaTabela).Text(FormatarStatus(item.Status));
                 table.Cell().Element(CelulaTabela).Text(FormatarMoeda(item.Valor));
             }
@@ -351,7 +407,7 @@ public sealed class RelatorioService : IRelatorioService
         {
             var lista = items.ToList();
             Indicadores((L("Atendimentos"),N(lista.Count)),(L("Valor"),FormatarMoeda(lista.Sum(a=>a.Valor))));
-            T([L("Data"),L("Cliente"),L("Serviço"),L("Valor")],lista.Select(a=>new[]{Data(a.DataAgendamento),a.ClienteNome,a.ServicoNome,FormatarMoeda(a.Valor)}));
+            T([L("Data"),L("Cliente"),L("Serviço"),L("Valor")],lista.Select(a=>new[]{Data(a.DataAgendamento),NormalizarNome(a.ClienteNome),NormalizarServicos(a.ServicoNome),FormatarMoeda(a.Valor)}));
         }
         switch(tipo)
         {
@@ -365,13 +421,28 @@ public sealed class RelatorioService : IRelatorioService
                 column.Item().Text(C("Estimativa de agendamentos futuros no período, sem garantia de recebimento.","Estimate from future bookings in the period, not guaranteed receipts."));
                 Valores(futuros);
                 Secao("Situação dos pagamentos","Payment status");
-                T([L("Status"),L("Atendimentos"),C("Valor registrado","Recorded amount")],d.Agendamentos.GroupBy(a=>a.PagamentoStatus).Select(g=>new[]{g.Key,N(g.Count()),g.Any(a=>a.PagamentoValor.HasValue)?FormatarMoeda(g.Sum(a=>a.PagamentoValor??0)):L("Sem dados")}));
+                column.Item().Text(C("Atendimentos concluídos são considerados pagos neste relatório. Sem confirmação de pagamento, utiliza-se o valor do serviço; a classificação não comprova recebimento pela Asaas.", "Completed appointments count as paid in this report. Without confirmed payment, the service value is used; this classification does not prove receipt via Asaas.")).FontSize(8).FontColor(CorTextoSecundario);
+                T([L("Status"),L("Atendimentos"),C("Valor considerado","Reported amount")],
+                    d.Agendamentos.GroupBy(SituacaoPagamento)
+                        .OrderBy(g => g.Key == "PAGO" ? 0 : 1).ThenBy(g => g.Key)
+                        .Select(g => new[]{RotuloPagamento(g.Key),N(g.Count()),
+                            g.Any(a=>ValorConsideradoPagamento(a).HasValue)
+                                ? FormatarMoeda(g.Sum(a=>ValorConsideradoPagamento(a)??0)) : L("Sem dados")}));
+                var divergencias = concluidos.Where(a => a.PagamentoStatus?.Trim().ToUpperInvariant() is "PENDENTE" or "FALHOU" or "REEMBOLSADO").ToList();
+                if (divergencias.Count > 0)
+                {
+                    Secao("Divergências de pagamento registrado","Recorded payment discrepancies");
+                    T([L("Status"),L("Atendimentos"),C("Valor registrado","Recorded amount")],
+                        divergencias.GroupBy(a => a.PagamentoStatus.Trim().ToUpperInvariant()).Select(g => new[]{
+                            RotuloPagamento(g.Key),N(g.Count()),
+                            g.Any(a=>a.PagamentoValor.HasValue)?FormatarMoeda(g.Sum(a=>a.PagamentoValor??0)):L("Sem dados")}));
+                }
                 break;
             case TipoRelatorio.SERVICOS:
                 Secao("Serviços mais realizados","Most performed services");
                 ComporServicosMaisRealizados(column,d);
                 Secao("Faturamento por serviço","Revenue by service");
-                T([L("Serviço"),L("Execuções"),L("Faturamento")],d.Servicos.OrderByDescending(a=>a.Faturamento).Select(a=>new[]{a.Nome,N(a.QuantidadeConcluida),FormatarMoeda(a.Faturamento)}));
+                T([L("Serviço"),L("Execuções"),L("Faturamento")],d.Servicos.OrderByDescending(a=>a.Faturamento).Select(a=>new[]{NormalizarServicos(a.Nome),N(a.QuantidadeConcluida),FormatarMoeda(a.Faturamento)}));
                 break;
             case TipoRelatorio.AGENDA_E_OCUPACAO:
                 Secao("Agenda do período","Calendar by period");
@@ -382,11 +453,11 @@ public sealed class RelatorioService : IRelatorioService
             case TipoRelatorio.CLIENTES:
                 Secao("Recorrência de clientes","Customer recurrence");
                 Indicadores((C("Recorrentes","Returning"),N(recorrentes.Count)),(C("Novos","New"),N(novos.Count)),(C("Sem retorno","No return"),N(semRetorno.Count)));
-                T([L("Cliente"),C("Perfil","Profile"),C("Último atendimento","Last visit"),L("Concluídos")],recorrentes.Concat(novos).OrderBy(c=>c.Nome).Select(c=>new[]{c.Nome,novos.Contains(c)?C("Novo","New"):C("Recorrente","Returning"),Data(c.Ultimo),N(c.ConcluidosPeriodo)}));
+                T([L("Cliente"),C("Perfil","Profile"),C("Último atendimento","Last visit"),L("Concluídos")],recorrentes.Concat(novos).OrderBy(c=>c.Nome).Select(c=>new[]{NormalizarNome(c.Nome),novos.Contains(c)?C("Novo","New"):C("Recorrente","Returning"),Data(c.Ultimo),N(c.ConcluidosPeriodo)}));
                 Secao("Clientes sem retorno","Customers without return");
-                T([L("Cliente"),C("Último atendimento","Last visit")],semRetorno.OrderBy(c=>c.Nome).Select(c=>new[]{c.Nome,Data(c.Ultimo)}));
+                T([L("Cliente"),C("Último atendimento","Last visit")],semRetorno.OrderBy(c=>c.Nome).Select(c=>new[]{NormalizarNome(c.Nome),Data(c.Ultimo)}));
                 Secao("Ranking de clientes","Customer ranking");
-                T([L("Cliente"),L("Concluídos"),L("Faturamento")],concluidos.Where(a=>a.ClienteId.HasValue).GroupBy(a=>a.ClienteId).OrderByDescending(g=>g.Count()).Select(g=>new[]{g.First().ClienteNome,N(g.Count()),FormatarMoeda(g.Sum(a=>a.Valor))}));
+                T([L("Cliente"),L("Concluídos"),L("Faturamento")],concluidos.Where(a=>a.ClienteId.HasValue).GroupBy(a=>a.ClienteId).OrderByDescending(g=>g.Count()).Select(g=>new[]{NormalizarNome(g.First().ClienteNome),N(g.Count()),FormatarMoeda(g.Sum(a=>a.Valor))}));
                 break;
             case TipoRelatorio.DESEMPENHO_GERAL:
             case TipoRelatorio.NEXO_INSIGHTS:
