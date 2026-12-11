@@ -6,6 +6,8 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Moq;
 using SaaS.Api.Controllers;
+using SaaS.Api.Services;
+using Microsoft.Extensions.Configuration;
 using SaaS.Application.Interfaces.Repositories;
 using SaaS.Application.Interfaces.Services;
 using SaaS.Domain.Enums;
@@ -34,35 +36,35 @@ public sealed class RelatoriosTests
         service
             .Setup(item => item.GerarRelatorioAsync(
                 7,
-                TipoRelatorio.RESUMO_FINANCEIRO,
+                TipoRelatorio.FINANCEIRO,
                 2026,
                 8))
             .ReturnsAsync(new RelatorioArquivoModel
             {
-                NomeArquivo = "resumo-financeiro-2026-08.pdf",
+                NomeArquivo = "financeiro-2026-08.pdf",
                 Conteudo = Encoding.ASCII.GetBytes("%PDF-test")
             });
 
-        var controller = new RelatoriosController(service.Object)
+        var controller = new RelatoriosController(service.Object, CriarAcesso("PREMIUM"))
         {
             ControllerContext = CriarContexto(7)
         };
 
         var result = await controller.GerarRelatorio(
-            "resumo-financeiro",
+            "financeiro",
             2026,
             8);
 
         var arquivo = Assert.IsType<FileContentResult>(result);
         Assert.Equal("application/pdf", arquivo.ContentType);
-        Assert.Equal("resumo-financeiro-2026-08.pdf", arquivo.FileDownloadName);
+        Assert.Equal("financeiro-2026-08.pdf", arquivo.FileDownloadName);
         service.VerifyAll();
     }
 
     [Fact]
     public async Task ControllerRejeitaTipoEPeriodoInvalidos()
     {
-        var controller = new RelatoriosController(Mock.Of<IRelatorioService>())
+        var controller = new RelatoriosController(Mock.Of<IRelatorioService>(), CriarAcesso("PREMIUM"))
         {
             ControllerContext = CriarContexto(7)
         };
@@ -70,13 +72,16 @@ public sealed class RelatoriosTests
         Assert.IsType<BadRequestObjectResult>(
             await controller.GerarRelatorio("inexistente", 2026, 8));
         Assert.IsType<BadRequestObjectResult>(
-            await controller.GerarRelatorio("agenda-mensal", 2026, 13));
+            await controller.GerarRelatorio("agenda-e-ocupacao", 2026, 13));
     }
 
     [Theory]
-    [InlineData(TipoRelatorio.RESUMO_FINANCEIRO)]
-    [InlineData(TipoRelatorio.SERVICOS_MAIS_REALIZADOS)]
-    [InlineData(TipoRelatorio.AGENDA_MENSAL)]
+    [InlineData(TipoRelatorio.FINANCEIRO)]
+    [InlineData(TipoRelatorio.SERVICOS)]
+    [InlineData(TipoRelatorio.AGENDA_E_OCUPACAO)]
+    [InlineData(TipoRelatorio.CLIENTES)]
+    [InlineData(TipoRelatorio.DESEMPENHO_GERAL)]
+    [InlineData(TipoRelatorio.NEXO_INSIGHTS)]
     public async Task ServiceGeraPdfValidoParaCadaRelatorio(TipoRelatorio tipo)
     {
         var repository = new Mock<IRelatorioRepository>();
@@ -94,15 +99,15 @@ public sealed class RelatoriosTests
     }
 
     [Theory]
-    [InlineData(TipoRelatorio.RESUMO_FINANCEIRO,
-        "Resumo financeiro mensal",
-        "Valores calculados somente a partir de atendimentos concluídos.")]
-    [InlineData(TipoRelatorio.SERVICOS_MAIS_REALIZADOS,
-        "Serviços mais realizados",
-        "Ranking por quantidade de atendimentos concluídos no período.")]
-    [InlineData(TipoRelatorio.AGENDA_MENSAL,
-        "Agenda mensal",
-        "Visão consolidada de todos os agendamentos e seus status.")]
+    [InlineData(TipoRelatorio.FINANCEIRO,
+        "Financeiro",
+        "Resumo, perdas, projeção de faturamento e situação dos pagamentos.")]
+    [InlineData(TipoRelatorio.SERVICOS,
+        "Serviços",
+        "Serviços mais realizados e faturamento por serviço.")]
+    [InlineData(TipoRelatorio.AGENDA_E_OCUPACAO,
+        "Agenda e ocupação",
+        "Agenda e horários de maior demanda.")]
     public void TitulosEDescricoesPossuemAcentuacaoEmPortugues(
         TipoRelatorio tipo, string tituloEsperado, string descricaoEsperada)
     {
@@ -155,6 +160,47 @@ public sealed class RelatoriosTests
         {
             System.Globalization.CultureInfo.CurrentUICulture = culturaAnterior;
         }
+    }
+
+    [Theory]
+    [InlineData("ESSENCIAL", "financeiro", false)]
+    [InlineData("INTERMEDIARIO", "financeiro", true)]
+    [InlineData("INTERMEDIARIO", "servicos", true)]
+    [InlineData("INTERMEDIARIO", "agenda-e-ocupacao", false)]
+    [InlineData("INTERMEDIARIO", "clientes", false)]
+    [InlineData("INTERMEDIARIO", "desempenho-geral", false)]
+    [InlineData("INTERMEDIARIO", "nexo-insights", false)]
+    [InlineData("PREMIUM", "nexo-insights", true)]
+    public async Task ControllerRespeitaPermissoesPorPlano(string plano, string rota, bool permitido)
+    {
+        var service = new Mock<IRelatorioService>();
+        service.Setup(x => x.GerarRelatorioAsync(7, It.IsAny<TipoRelatorio>(), 2026, 8))
+            .ReturnsAsync(new RelatorioArquivoModel { NomeArquivo = "teste.pdf", Conteudo = [1,2,3] });
+        var controller = new RelatoriosController(service.Object, CriarAcesso(plano)) { ControllerContext = CriarContexto(7) };
+        var result = await controller.GerarRelatorio(rota, 2026, 8);
+        if (permitido) Assert.IsType<FileContentResult>(result);
+        else Assert.Equal(403, Assert.IsType<ObjectResult>(result).StatusCode);
+        service.Verify(x => x.GerarRelatorioAsync(7, It.IsAny<TipoRelatorio>(), 2026, 8), permitido ? Times.Once() : Times.Never());
+    }
+
+    [Theory]
+    [InlineData("resumo-financeiro")]
+    [InlineData("agenda-mensal")]
+    [InlineData("ranking-clientes")]
+    [InlineData("0")]
+    public void RotasAntigasNaoExistem(string rota) => Assert.False(TipoRelatorioExtensions.TryFromRoute(rota, out _));
+
+    private static PlanoAcessoService CriarAcesso(string plano)
+    {
+        var repository = new Mock<IAssinaturaRepository>();
+        repository.Setup(x => x.ObterAssinaturaUsuario(7)).ReturnsAsync(new UsuarioAssinaturaInfoModel
+        {
+            UsuarioId = 7, Status = StatusAssinatura.ATIVA, StripeSubscriptionId = "sub_test",
+            StripePriceId = "price_test", DataFimAssinatura = DateTime.UtcNow.AddDays(30)
+        });
+        var config = new ConfigurationBuilder().AddInMemoryCollection(
+            new Dictionary<string, string?> { [$"Stripe:Prices:{plano}"] = "price_test" }).Build();
+        return new PlanoAcessoService(repository.Object, config);
     }
 
     private static ControllerContext CriarContexto(int usuarioId)

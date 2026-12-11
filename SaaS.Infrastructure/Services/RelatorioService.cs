@@ -132,7 +132,7 @@ public sealed class RelatorioService : IRelatorioService
         container.Column(column =>
         {
             column.Spacing(5);
-            column.Item().Text(tipo == TipoRelatorio.AGENDA_MENSAL && (dados.PeriodoInicio.Day != 1 || dados.PeriodoFim != dados.PeriodoInicio.AddMonths(1).AddDays(-1)) ? Texto("Agenda do período","Calendar by period") : tipo == TipoRelatorio.RESUMO_FINANCEIRO && (dados.PeriodoInicio.Day != 1 || dados.PeriodoFim != dados.PeriodoInicio.AddMonths(1).AddDays(-1)) ? Texto("Resumo financeiro","Financial summary") : ObterTitulo(tipo))
+            column.Item().Text(ObterTitulo(tipo))
                 .FontSize(22)
                 .SemiBold()
                 .FontColor(CorPrimaria);
@@ -156,21 +156,7 @@ public sealed class RelatorioService : IRelatorioService
             column.Spacing(16);
             column.Item().Text(L(ObterDescricao(tipo))).FontColor(CorTextoSecundario);
 
-            switch (tipo)
-            {
-                case TipoRelatorio.RESUMO_FINANCEIRO:
-                    ComporResumoFinanceiro(column, dados);
-                    break;
-                case TipoRelatorio.SERVICOS_MAIS_REALIZADOS:
-                    ComporServicosMaisRealizados(column, dados);
-                    break;
-                case TipoRelatorio.AGENDA_MENSAL:
-                    ComporAgendaMensal(column, dados);
-                    break;
-                default:
-                    ComporAnalitico(column, dados, tipo);
-                    break;
-            }
+            ComporAnalitico(column, dados, tipo);
         });
     }
 
@@ -360,40 +346,58 @@ public sealed class RelatorioService : IRelatorioService
         void T(string[] headers, IEnumerable<string[]> rows) => ComporTabelaAnalitica(column,headers,rows);
         void Indicadores(params (string,string)[] items) => column.Item().Element(c=>ComporIndicadores(c,items));
         string C(string pt,string en)=>Texto(pt,en);
-        switch(tipo) {
-            case TipoRelatorio.COMPARATIVO_FINANCEIRO:
-                Indicadores((C("Período anterior","Previous period"),FormatarMoeda(d.FaturamentoAnterior)),(L("Faturamento"),FormatarMoeda(d.FaturamentoTotal)),(C("Variação","Change"),d.FaturamentoAnterior==0?L("Sem dados"):((d.FaturamentoTotal-d.FaturamentoAnterior)/d.FaturamentoAnterior).ToString("P1",NumeroCulture)));
+        void Secao(string pt, string en) => column.Item().Text(C(pt,en)).FontSize(13).SemiBold();
+        void Valores(IEnumerable<RelatorioAgendamentoItemModel> items)
+        {
+            var lista = items.ToList();
+            Indicadores((L("Atendimentos"),N(lista.Count)),(L("Valor"),FormatarMoeda(lista.Sum(a=>a.Valor))));
+            T([L("Data"),L("Cliente"),L("Serviço"),L("Valor")],lista.Select(a=>new[]{Data(a.DataAgendamento),a.ClienteNome,a.ServicoNome,FormatarMoeda(a.Valor)}));
+        }
+        switch(tipo)
+        {
+            case TipoRelatorio.FINANCEIRO:
+                Secao("Resumo financeiro","Financial summary");
                 ComporResumoFinanceiro(column,d);
+                Secao("Perdas financeiras","Canceled service value");
+                column.Item().Text(C("Valor bruto dos serviços cancelados; não representa perda líquida.","Gross canceled service value; not net loss."));
+                Valores(cancelados);
+                Secao("Projeção de faturamento","Revenue projection");
+                column.Item().Text(C("Estimativa de agendamentos futuros no período, sem garantia de recebimento.","Estimate from future bookings in the period, not guaranteed receipts."));
+                Valores(futuros);
+                Secao("Situação dos pagamentos","Payment status");
+                T([L("Status"),L("Atendimentos"),C("Valor registrado","Recorded amount")],d.Agendamentos.GroupBy(a=>a.PagamentoStatus).Select(g=>new[]{g.Key,N(g.Count()),g.Any(a=>a.PagamentoValor.HasValue)?FormatarMoeda(g.Sum(a=>a.PagamentoValor??0)):L("Sem dados")}));
                 break;
-            case TipoRelatorio.RECORRENCIA_CLIENTES:
-            case TipoRelatorio.CLIENTES_SEM_RETORNO:
-                Indicadores((C("Recorrentes","Returning"),N(recorrentes.Count)),(C("Novos","New"),N(novos.Count)),(C("Sem retorno","No return"),N(semRetorno.Count)));
-                var clientes = tipo==TipoRelatorio.CLIENTES_SEM_RETORNO?semRetorno:recorrentes.Concat(novos).Concat(semRetorno).ToList();
-                T([L("Cliente"),C("Perfil","Profile"),C("Último atendimento","Last visit"),L("Concluídos")],clientes.OrderBy(c=>c.Nome).Select(c=>new[]{c.Nome,c.ConcluidosPeriodo==0?C("Sem retorno","No return"):novos.Contains(c)?C("Novo","New"):C("Recorrente","Returning"),Data(c.Ultimo),N(c.ConcluidosPeriodo)}));
-                break;
-            case TipoRelatorio.PERDAS_FINANCEIRAS:
-            case TipoRelatorio.PROJECAO_FATURAMENTO:
-                var lista=tipo==TipoRelatorio.PERDAS_FINANCEIRAS?cancelados:futuros;
-                Indicadores((L("Atendimentos"),N(lista.Count)),(L("Valor"),FormatarMoeda(lista.Sum(a=>a.Valor))));
-                T([L("Data"),L("Cliente"),L("Serviço"),L("Valor")],lista.Select(a=>new[]{Data(a.DataAgendamento),a.ClienteNome,a.ServicoNome,FormatarMoeda(a.Valor)}));
-                break;
-            case TipoRelatorio.RANKING_CLIENTES:
-                T([L("Cliente"),L("Concluídos"),L("Faturamento")],concluidos.Where(a=>a.ClienteId.HasValue).GroupBy(a=>a.ClienteId).OrderByDescending(g=>g.Count()).Select(g=>new[]{g.First().ClienteNome,N(g.Count()),FormatarMoeda(g.Sum(a=>a.Valor))}));
-                break;
-            case TipoRelatorio.FATURAMENTO_SERVICO:
+            case TipoRelatorio.SERVICOS:
+                Secao("Serviços mais realizados","Most performed services");
+                ComporServicosMaisRealizados(column,d);
+                Secao("Faturamento por serviço","Revenue by service");
                 T([L("Serviço"),L("Execuções"),L("Faturamento")],d.Servicos.OrderByDescending(a=>a.Faturamento).Select(a=>new[]{a.Nome,N(a.QuantidadeConcluida),FormatarMoeda(a.Faturamento)}));
                 break;
-            case TipoRelatorio.HORARIOS_DEMANDA:
+            case TipoRelatorio.AGENDA_E_OCUPACAO:
+                Secao("Agenda do período","Calendar by period");
+                ComporAgendaMensal(column,d);
+                Secao("Horários de maior demanda","Peak demand");
                 T([C("Dia da semana","Weekday"),C("Hora","Hour"),L("Atendimentos")],d.Agendamentos.GroupBy(a=>(a.DataAgendamento.DayOfWeek,a.DataAgendamento.Hour)).OrderByDescending(g=>g.Count()).Select(g=>new[]{NumeroCulture.DateTimeFormat.GetDayName(g.Key.DayOfWeek),g.Key.Hour.ToString("D2")+":00",N(g.Count())}));
                 break;
-            case TipoRelatorio.SITUACAO_PAGAMENTOS:
-                T([L("Status"),L("Atendimentos"),C("Valor registrado","Recorded amount")],d.Agendamentos.GroupBy(a=>a.PagamentoStatus).Select(g=>new[]{g.Key,N(g.Count()),g.Any(a=>a.PagamentoValor.HasValue)?FormatarMoeda(g.Sum(a=>a.PagamentoValor??0)):L("Sem dados")}));
+            case TipoRelatorio.CLIENTES:
+                Secao("Recorrência de clientes","Customer recurrence");
+                Indicadores((C("Recorrentes","Returning"),N(recorrentes.Count)),(C("Novos","New"),N(novos.Count)),(C("Sem retorno","No return"),N(semRetorno.Count)));
+                T([L("Cliente"),C("Perfil","Profile"),C("Último atendimento","Last visit"),L("Concluídos")],recorrentes.Concat(novos).OrderBy(c=>c.Nome).Select(c=>new[]{c.Nome,novos.Contains(c)?C("Novo","New"):C("Recorrente","Returning"),Data(c.Ultimo),N(c.ConcluidosPeriodo)}));
+                Secao("Clientes sem retorno","Customers without return");
+                T([L("Cliente"),C("Último atendimento","Last visit")],semRetorno.OrderBy(c=>c.Nome).Select(c=>new[]{c.Nome,Data(c.Ultimo)}));
+                Secao("Ranking de clientes","Customer ranking");
+                T([L("Cliente"),L("Concluídos"),L("Faturamento")],concluidos.Where(a=>a.ClienteId.HasValue).GroupBy(a=>a.ClienteId).OrderByDescending(g=>g.Count()).Select(g=>new[]{g.First().ClienteNome,N(g.Count()),FormatarMoeda(g.Sum(a=>a.Valor))}));
                 break;
             case TipoRelatorio.DESEMPENHO_GERAL:
             case TipoRelatorio.NEXO_INSIGHTS:
                 Indicadores((L("Total"),N(d.TotalAgendamentos)),(L("Concluídos"),N(d.TotalConcluidos)),(L("Faturamento"),FormatarMoeda(d.FaturamentoTotal)),(L("Ticket médio"),FormatarMoeda(d.TicketMedio)));
                 T([C("Indicador","Indicator"),L("Valor")],new[]{new[]{C("Taxa de cancelamento","Cancellation rate"),d.TotalAgendamentos==0?L("Sem dados"):((decimal)d.TotalCancelados/d.TotalAgendamentos).ToString("P1",NumeroCulture)},new[]{C("Valor cancelado (não é perda líquida)","Canceled value (not net loss)"),FormatarMoeda(cancelados.Sum(a=>a.Valor))},new[]{C("Clientes novos","New customers"),N(novos.Count)},new[]{C("Clientes recorrentes","Returning customers"),N(recorrentes.Count)},new[]{C("Clientes sem retorno","Customers without return"),N(semRetorno.Count)}});
+                if(tipo==TipoRelatorio.DESEMPENHO_GERAL) {
+                    Secao("Comparativo financeiro","Financial comparison");
+                    Indicadores((C("Período anterior","Previous period"),FormatarMoeda(d.FaturamentoAnterior)),(L("Faturamento"),FormatarMoeda(d.FaturamentoTotal)),(C("Variação","Change"),d.FaturamentoAnterior==0?L("Sem dados"):((d.FaturamentoTotal-d.FaturamentoAnterior)/d.FaturamentoAnterior).ToString("P1",NumeroCulture)));
+                }
                 if(tipo==TipoRelatorio.NEXO_INSIGHTS) {
+                    Secao("Oportunidades de melhoria","Improvement opportunities");
                     if(cancelados.Count>0) column.Item().Text(C("Revise os cancelamentos e verifique se os horários foram preenchidos novamente.","Review cancellations and whether slots were filled again."));
                     if(semRetorno.Count>0) column.Item().Text(C("Avalie ações de retorno para clientes sem atendimento no período.","Consider re-engagement for customers without visits in the period."));
                     if(d.TotalAgendamentos==0) column.Item().Text(C("Não há movimento suficiente para avaliar tendências.","There is insufficient activity to assess trends."));
@@ -490,43 +494,27 @@ public sealed class RelatorioService : IRelatorioService
         });
     }
 
-    private static string ObterTitulo(TipoRelatorio tipo)
+    private static string ObterTitulo(TipoRelatorio tipo) => tipo switch
     {
-        return tipo switch
-        {
-            TipoRelatorio.RESUMO_FINANCEIRO => L("Resumo financeiro mensal"),
-            TipoRelatorio.SERVICOS_MAIS_REALIZADOS => L("Serviços mais realizados"),
-            TipoRelatorio.AGENDA_MENSAL => L("Agenda mensal"),
-            TipoRelatorio.COMPARATIVO_FINANCEIRO => Texto("Comparativo financeiro", "Financial comparison"),
-            TipoRelatorio.RECORRENCIA_CLIENTES => Texto("Recorrência de clientes", "Customer recurrence"),
-            TipoRelatorio.CLIENTES_SEM_RETORNO => Texto("Clientes sem retorno", "Customers without return"),
-            TipoRelatorio.PERDAS_FINANCEIRAS => Texto("Perdas financeiras", "Canceled service value"),
-            TipoRelatorio.PROJECAO_FATURAMENTO => Texto("Projeção de faturamento", "Revenue projection"),
-            TipoRelatorio.RANKING_CLIENTES => Texto("Ranking de clientes", "Customer ranking"),
-            TipoRelatorio.FATURAMENTO_SERVICO => Texto("Faturamento por serviço", "Revenue by service"),
-            TipoRelatorio.HORARIOS_DEMANDA => Texto("Horários de maior demanda", "Peak demand"),
-            TipoRelatorio.DESEMPENHO_GERAL => Texto("Desempenho geral", "Business performance"),
-            TipoRelatorio.NEXO_INSIGHTS => Texto("Nexo Insights", "Nexo Insights"),
-            TipoRelatorio.SITUACAO_PAGAMENTOS => Texto("Situação dos pagamentos", "Payment status"),
-            _ => throw new ArgumentOutOfRangeException(nameof(tipo))
-        };
-    }
+        TipoRelatorio.FINANCEIRO => Texto("Financeiro", "Financial"),
+        TipoRelatorio.SERVICOS => Texto("Serviços", "Services"),
+        TipoRelatorio.AGENDA_E_OCUPACAO => Texto("Agenda e ocupação", "Calendar and occupancy"),
+        TipoRelatorio.CLIENTES => Texto("Clientes", "Customers"),
+        TipoRelatorio.DESEMPENHO_GERAL => Texto("Desempenho geral", "Business performance"),
+        TipoRelatorio.NEXO_INSIGHTS => "Nexo Insights",
+        _ => throw new ArgumentOutOfRangeException(nameof(tipo))
+    };
 
-    private static string ObterDescricao(TipoRelatorio tipo)
+    private static string ObterDescricao(TipoRelatorio tipo) => tipo switch
     {
-        return tipo switch
-        {
-            TipoRelatorio.RESUMO_FINANCEIRO =>
-                "Valores calculados somente a partir de atendimentos concluídos.",
-            TipoRelatorio.SERVICOS_MAIS_REALIZADOS =>
-                "Ranking por quantidade de atendimentos concluídos no período.",
-            TipoRelatorio.AGENDA_MENSAL =>
-                "Visão consolidada de todos os agendamentos e seus status.",
-            TipoRelatorio.PERDAS_FINANCEIRAS => Texto("Valor bruto dos serviços cancelados, sem deduzir horários preenchidos novamente.", "Gross canceled service value, excluding replacement analysis."),
-            TipoRelatorio.PROJECAO_FATURAMENTO => Texto("Estimativa baseada em reservas futuras, sem garantia de recebimento.", "Estimate based on future bookings, not guaranteed receipts."),
-            _ => Texto("Indicadores calculados a partir dos registros do período selecionado.", "Indicators calculated from records in the selected period.")
-        };
-    }
+        TipoRelatorio.FINANCEIRO => Texto("Resumo, perdas, projeção de faturamento e situação dos pagamentos.", "Summary, canceled value, revenue projection and payment status."),
+        TipoRelatorio.SERVICOS => Texto("Serviços mais realizados e faturamento por serviço.", "Most performed services and revenue by service."),
+        TipoRelatorio.AGENDA_E_OCUPACAO => Texto("Agenda e horários de maior demanda.", "Calendar and peak demand."),
+        TipoRelatorio.CLIENTES => Texto("Recorrência, clientes sem retorno e ranking de clientes.", "Recurrence, customers without return and customer ranking."),
+        TipoRelatorio.DESEMPENHO_GERAL => Texto("Desempenho geral e comparativo.", "Business performance and comparison."),
+        TipoRelatorio.NEXO_INSIGHTS => Texto("Análises inteligentes e oportunidades de melhoria.", "Insights and improvement opportunities."),
+        _ => throw new ArgumentOutOfRangeException(nameof(tipo))
+    };
 
     private static string FormatarMoeda(decimal valor)
     {

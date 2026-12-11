@@ -14,9 +14,9 @@ namespace SaaS.Api.Controllers;
 public sealed class RelatoriosController : ControllerBase
 {
     private readonly IRelatorioService _relatorioService;
-    private readonly PlanoAcessoService? _planos;
+    private readonly PlanoAcessoService _planos;
 
-    public RelatoriosController(IRelatorioService relatorioService, PlanoAcessoService? planos = null)
+    public RelatoriosController(IRelatorioService relatorioService, PlanoAcessoService planos)
     {
         _relatorioService = relatorioService;
         _planos = planos;
@@ -26,11 +26,9 @@ public sealed class RelatoriosController : ControllerBase
     public async Task<IActionResult> ObterPeriodosDisponiveis()
     {
         if (!User.TryGetUsuarioId(out var usuarioId)) return Unauthorized();
-        if (_planos != null)
-        {
-            var acesso = await _planos.ConsultarAsync(usuarioId);
-            if (!acesso.AcessoAtivo || !acesso.RelatoriosLiberados) return Forbid();
-        }
+        var acesso = await _planos.ConsultarAsync(usuarioId);
+        if (!acesso.AcessoAtivo || !acesso.RelatoriosLiberados ||
+            acesso.Plano is not ("INTERMEDIARIO" or "PREMIUM" or "GRATIS")) return Forbid();
         Response.Headers.CacheControl = "no-store";
         return Ok(await _relatorioService.ObterDiasComMovimentoAsync(usuarioId));
     }
@@ -47,13 +45,6 @@ public sealed class RelatoriosController : ControllerBase
         if (!User.TryGetUsuarioId(out var usuarioId))
             return Unauthorized();
 
-        if (_planos != null)
-        {
-            var acesso = await _planos.ConsultarAsync(usuarioId);
-            if (!acesso.AcessoAtivo || !acesso.RelatoriosLiberados)
-                return StatusCode(403, new { erro = "Relatórios disponíveis a partir do plano Intermediário." });
-        }
-
         if (!TipoRelatorioExtensions.TryFromRoute(tipo, out var tipoRelatorio))
         {
             return BadRequest(new
@@ -61,6 +52,10 @@ public sealed class RelatoriosController : ControllerBase
                 erro = "Relatório inválido."
             });
         }
+
+        var acesso = await _planos.ConsultarAsync(usuarioId);
+        if (!acesso.AcessoAtivo || !acesso.RelatoriosLiberados || !tipoRelatorio.PermitidoNoPlano(acesso.Plano))
+            return StatusCode(403, new { erro = "Relatório indisponível no seu plano." });
 
         if (inicio.HasValue != fim.HasValue || (inicio.HasValue && (fim!.Value.Date < inicio.Value.Date || (fim.Value.Date-inicio.Value.Date).TotalDays>731 || inicio.Value.Year<2000 || fim.Value.Year>2100)))
             return BadRequest(new { erro = "Informe um período válido de até 24 meses." });
