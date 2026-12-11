@@ -1058,6 +1058,19 @@ namespace SaaS.Infrastructure.Persistence.Repositories
 
                 agendamento.StatusAlterado = !string.Equals(statusAtual, statusDestino, StringComparison.OrdinalIgnoreCase);
                 agendamento.Status = statusDestino;
+                if (string.Equals(statusDestino, "CONCLUIDO", StringComparison.OrdinalIgnoreCase))
+                {
+                    // Completion confirms in-person receipts, never a gateway transaction.
+                    await using var pagamento = new NpgsqlCommand(@"
+                        UPDATE PAGAMENTOS_AGENDAMENTO_ASAAS
+                        SET STATUS='PAGO', ATUALIZADO_EM=NOW()
+                        WHERE AGENDAMENTO_FK=@AgendamentoId AND RECEBEDOR_USUARIO_FK=@ResponsavelId
+                          AND METODO='PRESENCIAL' AND STATUS='PENDENTE'", connection, transaction);
+                    pagamento.Parameters.AddWithValue("@AgendamentoId", agendamentoId);
+                    pagamento.Parameters.AddWithValue("@ResponsavelId", responsavelId);
+                    await pagamento.ExecuteNonQueryAsync();
+                    agendamento.StatusPagamento = "PAGO";
+                }
                 await transaction.CommitAsync();
                 return agendamento;
             }
@@ -1106,6 +1119,18 @@ namespace SaaS.Infrastructure.Persistence.Repositories
                 command.Parameters.Add("@Fim", NpgsqlDbType.Timestamp).Value = fim;
 
                 var quantidade = await command.ExecuteNonQueryAsync();
+                await using var pagamento = new NpgsqlCommand(@"
+                    UPDATE PAGAMENTOS_AGENDAMENTO_ASAAS P
+                    SET STATUS='PAGO', ATUALIZADO_EM=NOW()
+                    FROM AGENDAMENTOS A JOIN SERVICOS S ON S.ID_SERVICO=A.SERVICO_FK
+                    WHERE P.AGENDAMENTO_FK=A.ID_AGENDAMENTO AND P.RECEBEDOR_USUARIO_FK=@UsuarioId
+                      AND S.USUARIO_FK=@UsuarioId AND A.STATUS_AGENDAMENTO='CONCLUIDO'
+                      AND A.DATA_AGENDAMENTO>=@Inicio AND A.DATA_AGENDAMENTO<@Fim
+                      AND P.METODO='PRESENCIAL' AND P.STATUS='PENDENTE'", connection, transaction);
+                pagamento.Parameters.AddWithValue("@UsuarioId", usuarioId);
+                pagamento.Parameters.Add("@Inicio", NpgsqlDbType.Timestamp).Value = inicio;
+                pagamento.Parameters.Add("@Fim", NpgsqlDbType.Timestamp).Value = fim;
+                await pagamento.ExecuteNonQueryAsync();
                 await transaction.CommitAsync();
                 return quantidade;
             }
@@ -1187,8 +1212,10 @@ namespace SaaS.Infrastructure.Persistence.Repositories
                     ProfissionalNome = reader.GetString(reader.GetOrdinal("PROFISSIONAL_NOME")),
                     MetodoPagamento = metodoPagamentoOrdinal >= 0 && !reader.IsDBNull(metodoPagamentoOrdinal)
                         ? reader.GetString(metodoPagamentoOrdinal) : null,
-                    StatusPagamento = statusPagamentoOrdinal >= 0 && !reader.IsDBNull(statusPagamentoOrdinal)
-                        ? reader.GetString(statusPagamentoOrdinal) : null,
+                    // Operational status follows the same rule as the financial reports.
+                    StatusPagamento = string.Equals(reader.GetString(reader.GetOrdinal("STATUS_AGENDAMENTO")), "CONCLUIDO", StringComparison.OrdinalIgnoreCase)
+                        ? "PAGO" : statusPagamentoOrdinal >= 0 && !reader.IsDBNull(statusPagamentoOrdinal)
+                            ? reader.GetString(statusPagamentoOrdinal) : null,
                     Profissionais = System.Text.Json.JsonSerializer.Deserialize<List<ProfissionalResumoAgendamentoModel>>(
                         reader.GetString(reader.GetOrdinal("PROFISSIONAIS"))) ?? new(),
                     ServicosDetalhados = servicosDetalhadosOrdinal >= 0 && !reader.IsDBNull(servicosDetalhadosOrdinal)

@@ -553,8 +553,12 @@ public sealed class PagamentosAgendamentoController : ControllerBase
            SELECT METODO,STATUS,VALOR_CENTAVOS FROM PAGAMENTOS_AGENDAMENTO_ASAAS WHERE AGENDAMENTO_FK=@id",conn);
         cmd.Parameters.AddWithValue("id",id);
         await using var rd=await cmd.ExecuteReaderAsync();
-        if (!await rd.ReadAsync()) return Ok(new { status="NAO_INICIADO",valor=agendamento.Valor });
-        return Ok(new { metodo=rd.GetString(0),status=rd.GetString(1),valor=rd.GetInt64(2)/100m });
+        var concluido = string.Equals(agendamento.StatusAgendamento, "CONCLUIDO", StringComparison.OrdinalIgnoreCase);
+        if (!await rd.ReadAsync()) return Ok(new { status=concluido ? "PAGO" : "NAO_INICIADO",valor=agendamento.Valor });
+        var metodo = rd.GetString(0);
+        var statusRegistrado = rd.GetString(1);
+        // An online checkout must still report the actual gateway status.
+        return Ok(new { metodo,status=concluido && metodo=="PRESENCIAL" && statusRegistrado=="PENDENTE" ? "PAGO" : statusRegistrado,valor=rd.GetInt64(2)/100m });
     }
 
     [HttpPost("agendamento/{id:int}/presencial")]
@@ -686,7 +690,7 @@ public sealed class PagamentosAgendamentoController : ControllerBase
           JOIN AGENDAMENTOS A ON A.ID_AGENDAMENTO=P.AGENDAMENTO_FK
           JOIN USUARIOS U ON U.ID_USUARIO=P.CLIENTE_USUARIO_FK
           WHERE P.RECEBEDOR_USUARIO_FK=@id AND P.METODO='PRESENCIAL'
-            AND P.STATUS='PENDENTE' AND A.STATUS_AGENDAMENTO<>'CANCELADO'
+            AND P.STATUS='PENDENTE' AND A.STATUS_AGENDAMENTO='AGENDADO'
           ORDER BY A.DATA_AGENDAMENTO DESC LIMIT 100",conn);
         cmd.Parameters.AddWithValue("id",recebedor);
         var itens=new List<object>();
