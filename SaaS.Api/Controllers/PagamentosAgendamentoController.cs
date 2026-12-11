@@ -260,8 +260,12 @@ public sealed class PagamentosAgendamentoController : ControllerBase
                 client.DefaultRequestHeaders.Add("Stripe-Version", "2026-10-28.endive");
 
                 if(cadastro?.AutorizaDados!=true)return BadRequest(new {erro="Autorize o uso dos dados cadastrais para configurar os recebimentos."});
-                accountId=await RecuperarContaAnterior(client,id);
-                if(accountId is null)
+                var anterior=await RecuperarContaAnterior(client,id);
+                // A metadata identifica um candidato, mas não substitui a confirmação
+                // administrativa do vínculo perdido. Nunca exponha sessões de uma
+                // conta financeira com base apenas em um identificador remoto.
+                if(anterior is not null)
+                    return Conflict(new {erro="Encontramos uma conta Stripe anterior para este cadastro. O suporte precisa confirmar e restaurar o vínculo antes de continuar.",codigo="STRIPE_VINCULO_ANTERIOR"});
                 {
                 Dictionary<string,object> payload;
                 try{payload=await DadosConnect(conn,id,cadastro.TipoPessoa);}

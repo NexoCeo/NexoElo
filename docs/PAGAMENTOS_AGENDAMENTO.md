@@ -20,3 +20,9 @@ Stripe Billing permanece isolada. Novos pagamentos online usam Direct Charges na
 7. Confirme taxas contratuais antes de habilitar pagamentos. O gross-up é estimado; não garante valor líquido idêntico em todos os cartões, promoções ou estornos. Pagamentos legados não podem ser cobrados novamente. Estornos/disputas ainda exigem conciliação. Preserve credenciais/webhook Asaas enquanto existirem pendências.
 
 Referências: https://docs.stripe.com/api/v2/core/accounts/create ; https://docs.stripe.com/connect/supported-embedded-components/account-onboarding ; https://docs.stripe.com/connect/direct-charges .
+
+
+## Recuperação de conta anterior após retorno do Asaas
+O módulo detecta contas Stripe v2 merchant com metadata nexoelo_recebedor_id correspondente ao ID do titular, no mesmo modo da chave configurada. Se houver candidato, bloqueia nova criação; não vincula automaticamente apenas por metadata. O operador deve conferir no Dashboard e nos registros originais da plataforma a titularidade, ID acct_ da conta e ambiente, então restaurar o vínculo no Neon em configuracoes_pagamento_stripe (usuario_fk, stripe_connected_account_id), mantendo modalidade PRESENCIAL até aprovação. Não use o ID da conta principal Stripe. Não exclua a conta restrita; conclua os requisitos no onboarding incorporado.
+
+Se GET minha-configuracao retornar STRIPE_SCHEMA_PENDENTE, verifique as migrations de documento fiscal e retorno Connect. O módulo não altera schema em runtime.
