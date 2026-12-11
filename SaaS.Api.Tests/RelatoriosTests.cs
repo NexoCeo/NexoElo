@@ -242,6 +242,12 @@ public sealed class RelatoriosTests
     [InlineData("INTERMEDIARIO", "desempenho-geral", false)]
     [InlineData("INTERMEDIARIO", "nexo-insights", false)]
     [InlineData("PREMIUM", "nexo-insights", true)]
+    [InlineData("GRATIS", "financeiro", true)]
+    [InlineData("GRATIS", "servicos", true)]
+    [InlineData("GRATIS", "agenda-e-ocupacao", true)]
+    [InlineData("GRATIS", "clientes", true)]
+    [InlineData("GRATIS", "desempenho-geral", true)]
+    [InlineData("GRATIS", "nexo-insights", true)]
     public async Task ControllerRespeitaPermissoesPorPlano(string plano, string rota, bool permitido)
     {
         var service = new Mock<IRelatorioService>();
@@ -266,8 +272,10 @@ public sealed class RelatoriosTests
         var repository = new Mock<IAssinaturaRepository>();
         repository.Setup(x => x.ObterAssinaturaUsuario(7)).ReturnsAsync(new UsuarioAssinaturaInfoModel
         {
-            UsuarioId = 7, Status = StatusAssinatura.ATIVA, StripeSubscriptionId = "sub_test",
-            StripePriceId = "price_test", DataFimAssinatura = DateTime.UtcNow.AddDays(30)
+            UsuarioId = 7, Status = plano == "GRATIS" ? StatusAssinatura.TRIAL : StatusAssinatura.ATIVA,
+            StripeSubscriptionId = plano == "GRATIS" ? null : "sub_test",
+            StripePriceId = plano == "GRATIS" ? null : "price_test",
+            DataCriacaoUsuario = DateTime.UtcNow.AddDays(-1), DataFimAssinatura = DateTime.UtcNow.AddDays(30)
         });
         var config = new ConfigurationBuilder().AddInMemoryCollection(
             new Dictionary<string, string?> { [$"Stripe:Prices:{plano}"] = "price_test" }).Build();

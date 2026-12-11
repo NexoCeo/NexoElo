@@ -208,6 +208,10 @@ public sealed class PlanoAcessoService
 
 public sealed record PlanoAcesso(
     string Plano, bool AcessoAtivo, bool RelatoriosLiberados,
-    int LimiteServicos, int LimiteProfissionais, DateTime? DataFim, string Status);
+    int LimiteServicos, int LimiteProfissionais, DateTime? DataFim, string Status)
+{
+    public bool PagamentosLiberados => AcessoAtivo && Plano is ("ESSENCIAL" or "INTERMEDIARIO" or "PREMIUM");
+    public bool MetricasLiberadas => AcessoAtivo && Plano is ("GRATIS" or "PREMIUM");
+}
 
 public sealed record RecursoAssinatura(string Tipo, int Id, string Nome);

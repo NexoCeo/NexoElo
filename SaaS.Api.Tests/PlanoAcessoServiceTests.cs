@@ -37,6 +37,9 @@ public class PlanoAcessoServiceTests
         Assert.Equal("GRATIS", acesso.Plano);
         Assert.True(acesso.AcessoAtivo);
         Assert.True(acesso.RelatoriosLiberados);
+        Assert.True(acesso.MetricasLiberadas);
+        Assert.False(acesso.PagamentosLiberados);
+        Assert.Equal(0, SaaS.Domain.Rules.WhatsAppPlano.LimiteMensal(acesso.Plano, acesso.AcessoAtivo));
         Assert.Equal(int.MaxValue, acesso.LimiteServicos);
     }
 
@@ -71,6 +74,8 @@ public class PlanoAcessoServiceTests
         Assert.Equal(servicos, acesso.LimiteServicos);
         Assert.Equal(profissionais, acesso.LimiteProfissionais);
         Assert.Equal(relatorios, acesso.RelatoriosLiberados);
+        Assert.True(acesso.PagamentosLiberados);
+        Assert.Equal(plano == "PREMIUM", acesso.MetricasLiberadas);
     }
 
     [Fact]

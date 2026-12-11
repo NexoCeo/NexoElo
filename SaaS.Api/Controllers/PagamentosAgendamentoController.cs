@@ -171,11 +171,13 @@ public sealed class PagamentosAgendamentoController : ControllerBase
 
     [HttpGet("minha-configuracao")]
     [Authorize(Roles="EMPRESA,AUTONOMO")]
+    [TypeFilter(typeof(PagamentosPlanoFilter))]
     [ResponseCache(NoStore=true,Location=ResponseCacheLocation.None)]
     public Task<IActionResult> MinhaConfiguracao()=>ConsultarMinhaConta(false);
 
     [HttpPost("minha-configuracao")]
     [Authorize(Roles="EMPRESA,AUTONOMO")]
+    [TypeFilter(typeof(PagamentosPlanoFilter))]
     [ResponseCache(NoStore=true,Location=ResponseCacheLocation.None)]
     public Task<IActionResult> SincronizarMinhaConfiguracao()=>ConsultarMinhaConta(true);
 
@@ -192,6 +194,7 @@ public sealed class PagamentosAgendamentoController : ControllerBase
 
     [HttpPut("minha-configuracao")]
     [Authorize(Roles="EMPRESA,AUTONOMO")]
+    [TypeFilter(typeof(PagamentosPlanoFilter))]
     [ResponseCache(NoStore=true,Location=ResponseCacheLocation.None)]
     public async Task<IActionResult> SalvarConfiguracao([FromBody] ModoPagamentoRequest request)
     {
@@ -238,6 +241,7 @@ public sealed class PagamentosAgendamentoController : ControllerBase
     // Somente o titular autenticado consulta os próprios dados. Nunca usar ID recebido do navegador.
     [HttpGet("dados-cadastrais")]
     [Authorize(Roles="EMPRESA,AUTONOMO")]
+    [TypeFilter(typeof(PagamentosPlanoFilter))]
     [ResponseCache(NoStore=true,Location=ResponseCacheLocation.None)]
     public async Task<IActionResult> DadosCadastrais([FromServices] IGeocodingService geocoding)
     {
@@ -368,6 +372,7 @@ public sealed class PagamentosAgendamentoController : ControllerBase
 
     [HttpPut("dados-cadastrais")]
     [Authorize(Roles="EMPRESA,AUTONOMO")]
+    [TypeFilter(typeof(PagamentosPlanoFilter))]
     [RequestSizeLimit(16384)]
     public async Task<IActionResult> SalvarDadosCadastrais([FromBody] CadastroAsaas cadastro)
     {
@@ -383,6 +388,7 @@ public sealed class PagamentosAgendamentoController : ControllerBase
 
     [HttpPost("conectar-asaas")]
     [Authorize(Roles="EMPRESA,AUTONOMO")]
+    [TypeFilter(typeof(PagamentosPlanoFilter))]
     public async Task<IActionResult> ConectarAsaas([FromBody] CadastroAsaas cadastro)
     {
         if(!User.TryGetUsuarioId(out var id)) return Unauthorized();
@@ -473,6 +479,7 @@ public sealed class PagamentosAgendamentoController : ControllerBase
 
     [HttpGet("documentos-asaas")]
     [Authorize(Roles="EMPRESA,AUTONOMO")]
+    [TypeFilter(typeof(PagamentosPlanoFilter))]
     public async Task<IActionResult> DocumentosAsaas()
     {
         if(!User.TryGetUsuarioId(out var id)) return Unauthorized();
@@ -679,6 +686,7 @@ public sealed class PagamentosAgendamentoController : ControllerBase
 
     [HttpGet("pendentes")]
     [Authorize(Roles="EMPRESA,AUTONOMO")]
+    [TypeFilter(typeof(PagamentosPlanoFilter))]
     public async Task<IActionResult> ListarPendentes()
     {
         if(!User.TryGetUsuarioId(out var recebedor)) return Unauthorized();
@@ -703,6 +711,7 @@ public sealed class PagamentosAgendamentoController : ControllerBase
 
     [HttpPatch("agendamento/{id:int}/confirmar-presencial")]
     [Authorize(Roles="EMPRESA,AUTONOMO")]
+    [TypeFilter(typeof(PagamentosPlanoFilter))]
     public async Task<IActionResult> ConfirmarPresencial(int id)
     {
         if(!User.TryGetUsuarioId(out var recebedor)) return Unauthorized();

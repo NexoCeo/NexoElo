@@ -24,6 +24,7 @@ public class PagamentosAgendamentoAuthorizationTests
         Assert.NotNull(method);
         Assert.NotNull(method.GetCustomAttributes<HttpMethodAttribute>().FirstOrDefault());
         Assert.Null(method.GetCustomAttribute<AllowAnonymousAttribute>());
+        Assert.Equal(typeof(SaaS.Api.Services.PagamentosPlanoFilter), method.GetCustomAttribute<Microsoft.AspNetCore.Mvc.TypeFilterAttribute>()?.ImplementationType);
         var auth=Assert.Single(method.GetCustomAttributes<AuthorizeAttribute>());
         Assert.Equal(new[]{"AUTONOMO","EMPRESA"},auth.Roles!.Split(',').Select(x=>x.Trim()).OrderBy(x=>x).ToArray());
     }
