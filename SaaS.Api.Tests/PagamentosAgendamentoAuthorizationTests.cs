@@ -10,13 +10,10 @@ public class PagamentosAgendamentoAuthorizationTests
 {
     [Theory]
     [InlineData(nameof(PagamentosAgendamentoController.MinhaConfiguracao))]
-    [InlineData(nameof(PagamentosAgendamentoController.SincronizarMinhaConfiguracao))]
     [InlineData(nameof(PagamentosAgendamentoController.SalvarConfiguracao))]
-    [InlineData(nameof(PagamentosAgendamentoController.DadosCadastrais))]
-    [InlineData(nameof(PagamentosAgendamentoController.SalvarDadosCadastrais))]
-    [InlineData(nameof(PagamentosAgendamentoController.ConectarAsaas))]
-    [InlineData(nameof(PagamentosAgendamentoController.DocumentosAsaas))]
-    [InlineData(nameof(PagamentosAgendamentoController.EnviarDocumentoAsaas))]
+    [InlineData(nameof(PagamentosAgendamentoController.ConectarStripe))]
+    [InlineData(nameof(PagamentosAgendamentoController.SessaoConnect))]
+    [InlineData(nameof(PagamentosAgendamentoController.LinkOnboardingStripe))]
     [InlineData(nameof(PagamentosAgendamentoController.ListarPendentes))]
     [InlineData(nameof(PagamentosAgendamentoController.ConfirmarPresencial))]
     public void GerenciamentoExigeEmpresaOuAutonomo(string action)

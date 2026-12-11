@@ -89,7 +89,7 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
 builder.Services.AddSignalR();
 builder.Services.AddScoped<PlanoAcessoService>();
 builder.Services.AddSingleton<AsaasRepasses>();
-builder.Services.AddHostedService<AsaasRepassesWorker>();
+// Repasses Asaas desativados: histórico e webhook permanecem para conciliação.
 builder.Services.AddScoped<WhatsAppStore>();
 builder.Services.AddHostedService<ExpiracaoAgendamentosService>();
 builder.Services.AddHttpClient();
