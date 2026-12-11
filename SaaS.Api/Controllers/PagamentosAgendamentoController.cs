@@ -486,14 +486,19 @@ public sealed class PagamentosAgendamentoController : ControllerBase
                 });
             }
             using var result = JsonDocument.Parse(json);
-            if (!result.RootElement.TryGetProperty("url", out var url)
-                || url.ValueKind != JsonValueKind.String
-                || !Uri.TryCreate(url.GetString(), UriKind.Absolute, out var destino)
-                || destino.Scheme != Uri.UriSchemeHttps
-                || !destino.Host.Equals("accounts.stripe.com", StringComparison.OrdinalIgnoreCase))
-                return StatusCode(502, new { erro = "A Stripe não retornou um link seguro de cadastro." });
+            var link = result.RootElement.ValueKind == JsonValueKind.Object &&
+                result.RootElement.TryGetProperty("url", out var url) && url.ValueKind == JsonValueKind.String
+                ? url.GetString() : null;
             Response.Headers.CacheControl = "no-store";
-            return Ok(new { url = destino.AbsoluteUri });
+            if (!StripeOnboardingUrl.TentarValidar(link, out var destino, out var motivo))
+            {
+                // Nunca registrar o link de uso único, sua query ou fragmento.
+                var requestId = response.Headers.TryGetValues("Request-Id", out var values) ? values.FirstOrDefault() : null;
+                var host = Uri.TryCreate(link, UriKind.Absolute, out var uri) ? uri.IdnHost : null;
+                _logger.LogWarning("Link Stripe onboarding inválido. Recebedor {Id}; motivo {Motivo}; host {Host}; Stripe request {RequestId}", id, motivo, host, requestId);
+                return StatusCode(502, new { erro = "A Stripe não retornou um link seguro de cadastro.", codigo = motivo, stripeRequestId = requestId });
+            }
+            return Ok(new { url = destino!.AbsoluteUri });
         }
         catch (HttpRequestException ex)
         {
