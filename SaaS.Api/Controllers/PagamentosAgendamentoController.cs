@@ -75,7 +75,7 @@ public sealed class PagamentosAgendamentoController : ControllerBase
     private sealed record Conta(string Modalidade, string? Id, string? Chave, string? Ambiente, bool Criando, DateTime? CriadaEm);
     public sealed record CadastroAsaas(string Nome, string Email, string CpfCnpj, string? Nascimento,
         string? TipoEmpresa, string Celular, decimal RendaMensal, string Rua, string Numero, string Bairro, string Cep, string? Complemento);
-    public sealed record CheckoutRequest(string? Meio);
+    public sealed record CheckoutRequest(string? Meio, long? TotalEsperadoCentavos = null);
 
     private async Task<Conta> LerConfig(NpgsqlConnection conn, int id)
     {
@@ -542,8 +542,7 @@ public sealed class PagamentosAgendamentoController : ControllerBase
     private long TarifaPixCentavos() => long.TryParse(_config["Asaas:TarifaPixCentavos"],out var v)&&v>=0?v:199;
     private (long Total,long Tarifa) CalcularCobrancaOnline(long valor,string meio)
     {
-        var total=meio=="PIX"?checked(valor+TarifaPixCentavos()):checked((long)decimal.Ceiling((valor+TarifaFixaCentavos())*10000m/(10000-TarifaPercentualBps())));
-        return (total,total-valor);
+        return AsaasAgendamentos.CalcularTotal(valor,meio=="PIX"?0:TarifaPercentualBps(),meio=="PIX"?TarifaPixCentavos():TarifaFixaCentavos());
     }
     private static bool Aberto(Cobranca pedido) => pedido.StatusAgendamento.Trim().Equals("AGENDADO",StringComparison.OrdinalIgnoreCase);
 
@@ -636,6 +635,8 @@ public sealed class PagamentosAgendamentoController : ControllerBase
                     if(status=="PENDENTE")
                     {
                         if(checkout==null) return Conflict(new {erro="Checkout em conciliação. Não faça outro pagamento."});
+                        if(request?.TotalEsperadoCentavos is long esperadoAnterior && esperadoAnterior!=totalAnterior)
+                            return Conflict(new {erro="O total da cobrança existente é diferente do valor exibido. Confira o valor antes de pagar.",codigo="TOTAL_ALTERADO",total=totalAnterior/100m});
                         return Ok(new {url=Asaas.LinkCheckout(checkout),valorServico=valorAnterior/100m,tarifa=(totalAnterior-valorAnterior)/100m,total=totalAnterior/100m});
                     }
                     if(status!="FALHOU") return Conflict(new {erro="Pagamento indisponível."});
@@ -643,6 +644,8 @@ public sealed class PagamentosAgendamentoController : ControllerBase
                     (total,tarifa)=CalcularCobrancaOnline(valor,meio);
                 }
             }
+            if(request?.TotalEsperadoCentavos is long esperado && esperado!=total)
+                return Conflict(new {erro="O valor ou a tarifa mudou. Confira o novo total antes de pagar.",codigo="TOTAL_ALTERADO",valorServico=valor/100m,tarifa=tarifa/100m,total=total/100m});
             await using var reserve=new NpgsqlCommand(@"INSERT INTO pagamentos_agendamento_asaas
                 (agendamento_fk,recebedor_usuario_fk,cliente_usuario_fk,valor_centavos,valor_servico_centavos,metodo,status,meio_online,asaas_conta_id,referencia)
                 VALUES(@id,@r,@c,@total,@valor,'ONLINE','PENDENTE',@meio,@conta,@ref)
@@ -658,7 +661,7 @@ public sealed class PagamentosAgendamentoController : ControllerBase
         try
         {
             var itens=new List<object>{new {name="Serviços do agendamento #"+id,description="Atendimento agendado",quantity=1,value=valor/100m}};
-            if(tarifa>0) itens.Add(new {name="Custo do pagamento online",description="Taxa estimada de processamento",quantity=1,value=tarifa/100m});
+            if(tarifa>0) itens.Add(new {name="Tarifa de processamento Asaas",description="Repasse da tarifa estimada do meio de pagamento selecionado",quantity=1,value=tarifa/100m});
             var payload=new {billingTypes=new[]{meio},chargeTypes=new[]{"DETACHED"},minutesToExpire=30,externalReference=referencia,
                 callback=new {successUrl=frontend+"/cliente-final/home?pagamento=retorno",cancelUrl=frontend+"/cliente-final/home?pagamento=cancelado",
                     expiredUrl=frontend+"/cliente-final/home?pagamento=expirado"},items=itens};

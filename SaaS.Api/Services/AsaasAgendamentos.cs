@@ -134,6 +134,12 @@ public sealed class AsaasAgendamentos(IConfiguration config)
     public static string? Texto(JsonElement item,string campo)=>item.ValueKind==JsonValueKind.Object&&item.TryGetProperty(campo,out var v)&&v.ValueKind==JsonValueKind.String?v.GetString():null;
     public static string Digitos(string? s)=>new((s??"").Where(char.IsAsciiDigit).ToArray());
     public static bool UrlSegura(string? url)=>Uri.TryCreate(url,UriKind.Absolute,out var uri)&&uri.Scheme=="https"&&(uri.Host=="asaas.com"||uri.Host.EndsWith(".asaas.com",StringComparison.OrdinalIgnoreCase));
+    public static (long Total,long Tarifa) CalcularTotal(long valor,int bps,long fixa)
+    {
+        if(valor<=0 || bps<0 || bps>=10000 || fixa<0) throw new ArgumentException("Tarifa ou valor inválido.");
+        var total=checked((long)decimal.Ceiling((valor+(decimal)fixa)*10000m/(10000-bps)));
+        return (total,total-valor);
+    }
     public static long? TotalCheckout(JsonElement checkout)
     {
         if(!checkout.TryGetProperty("items",out var items)||items.ValueKind!=JsonValueKind.Array)return null;

@@ -94,6 +94,18 @@ public class AsaasAgendamentosTests
         Assert.Equal("PENDING",situacao.Documentation);
     }
 
+    [Theory]
+    [InlineData(5000,0,199,5199)]
+    [InlineData(5000,299,49,5205)]
+    [InlineData(10000,299,49,10359)]
+    public void RepassaTarifaSobreValorBruto(long valor,int bps,long fixa,long total)
+    {
+        var calculado=AsaasAgendamentos.CalcularTotal(valor,bps,fixa);
+        Assert.Equal(total,calculado.Total);
+        Assert.Equal(total-valor,calculado.Tarifa);
+        Assert.True(total-fixa-total*bps/10000m>=valor);
+    }
+
     [Fact]
     public void CalculaTotalDoCheckoutEmCentavos()
     {
