@@ -119,7 +119,7 @@ public sealed class PagamentosAgendamentoController : ControllerBase
         {
             using var client=new HttpClient {Timeout=TimeSpan.FromSeconds(20)};
             client.DefaultRequestHeaders.Authorization=new AuthenticationHeaderValue("Bearer",Required("Stripe:SecretKey"));
-            client.DefaultRequestHeaders.Add("Stripe-Version","2026-10-28.endive");
+            client.DefaultRequestHeaders.Add("Stripe-Version","2026-11-18.endive");
             using var response=await client.GetAsync("https://api.stripe.com/v2/core/accounts/"+Uri.EscapeDataString(accountId)+"?include%5B0%5D=configuration.merchant");
             if(!response.IsSuccessStatusCode)return (false,false);
             using var doc=JsonDocument.Parse(await response.Content.ReadAsStringAsync());
@@ -210,7 +210,7 @@ public sealed class PagamentosAgendamentoController : ControllerBase
     // plataforma, nunca por nome/e-mail, nem um acct_ informado pelo navegador.
     private async Task<string?> RecuperarContaAnterior(HttpClient client,int id)
     {
-        var next="/v2/core/accounts?limit=100&applied_configurations%5B0%5D=merchant";
+        var next="/v2/core/accounts?limit=20&applied_configurations%5B0%5D=merchant";
         var matches=new HashSet<string>(StringComparer.Ordinal);
         var live=Required("Stripe:SecretKey").Contains("_live_",StringComparison.Ordinal);
         for(var page=0;page<100;page++)
@@ -218,7 +218,8 @@ public sealed class PagamentosAgendamentoController : ControllerBase
             if(!next.StartsWith("/v2/core/accounts?",StringComparison.Ordinal))
                 throw new InvalidOperationException("Paginação Stripe inválida.");
             using var response=await client.GetAsync("https://api.stripe.com"+next);
-            if(!response.IsSuccessStatusCode)throw new HttpRequestException("Consulta de contas Stripe recusada.");
+            if(!response.IsSuccessStatusCode)
+                throw await StripeConnectConsultaException.Criar(response);
             using var doc=JsonDocument.Parse(await response.Content.ReadAsStringAsync());
             foreach(var item in doc.RootElement.GetProperty("data").EnumerateArray())
             {
@@ -257,7 +258,7 @@ public sealed class PagamentosAgendamentoController : ControllerBase
                 using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
                 client.DefaultRequestHeaders.Authorization =
                     new AuthenticationHeaderValue("Bearer", Required("Stripe:SecretKey"));
-                client.DefaultRequestHeaders.Add("Stripe-Version", "2026-10-28.endive");
+                client.DefaultRequestHeaders.Add("Stripe-Version", "2026-11-18.endive");
 
                 if(cadastro?.AutorizaDados!=true)return BadRequest(new {erro="Autorize o uso dos dados cadastrais para configurar os recebimentos."});
                 var anterior=await RecuperarContaAnterior(client,id);
@@ -333,11 +334,24 @@ public sealed class PagamentosAgendamentoController : ControllerBase
                 accountId = accountElement.GetString();
                 }
             }
+            catch (StripeConnectConsultaException ex)
+            {
+                _logger.LogWarning("Stripe listagem de contas recusada. Recebedor {Id}; HTTP {Status}; código {Codigo}; request {RequestId}", id,ex.Status,ex.Codigo,ex.RequestId);
+                var mensagem=ex.Codigo switch
+                {
+                    "accounts_v2_access_blocked" or "non_connect_platform_accounts_v2_access_blocked" => "A Stripe não habilitou Accounts v2 para esta conta da plataforma. Confira a ativação do Connect no mesmo ambiente da chave Stripe.",
+                    "kyc_access_not_allowed_for_account_list" => "A chave Stripe não tem permissão para consultar contas conectadas. Confira as permissões da chave existente.",
+                    _ when ex.Status==401 => "A Stripe recusou a chave de API. Confira Stripe__SecretKey no Render.",
+                    _ when ex.Status==403 => "A Stripe não autorizou a consulta de contas conectadas. Confira as permissões da plataforma Connect.",
+                    _ => "A Stripe recusou a consulta de contas anteriores. A criação foi bloqueada para evitar duplicidade."
+                };
+                return StatusCode(ex.Status==429||ex.Status>=500?503:422,new {erro=mensagem,codigo=ex.Codigo,httpStripe=ex.Status,stripeRequestId=ex.RequestId,etapa="listar_contas_connect"});
+            }
             catch (StripeConnectVinculoException)
             {return Conflict(new {erro="Há mais de uma conta Stripe vinculada ao seu cadastro. Solicite conciliação antes de continuar.",codigo="STRIPE_VINCULO_DUPLICADO"});}
-            catch (HttpRequestException ex)
+            catch (Exception ex) when(ex is HttpRequestException or TaskCanceledException or JsonException)
             {
-                _logger.LogError(ex, "Falha de comunicação com Stripe Accounts v2 para {RecebedorId}", id);
+                _logger.LogWarning("Falha de comunicação com Stripe Accounts v2 para {RecebedorId}: {Tipo}", id,ex.GetType().Name);
                 return StatusCode(StatusCodes.Status502BadGateway,
                     new { erro = "Não foi possível comunicar com a Stripe para criar a conta recebedora." });
             }
@@ -404,7 +418,7 @@ public sealed class PagamentosAgendamentoController : ControllerBase
             using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
             client.DefaultRequestHeaders.Authorization =
                 new AuthenticationHeaderValue("Bearer", Required("Stripe:SecretKey"));
-            client.DefaultRequestHeaders.Add("Stripe-Version", "2026-10-28.endive");
+            client.DefaultRequestHeaders.Add("Stripe-Version", "2026-11-18.endive");
             var payload = new
             {
                 account = accountId,
