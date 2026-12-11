@@ -32,9 +32,9 @@ public static class PlanoAssinaturaCatalogo
         string? encontrado = null;
         foreach (var (atual, chaveAntiga) in Planos)
         {
-            if (!string.Equals(configuracao($"Stripe:Prices:{atual}"), priceId, StringComparison.Ordinal)
-                && !string.Equals(configuracao($"Stripe:LegacyPrices:{atual}"), priceId, StringComparison.Ordinal)
-                && !(chaveAntiga != null && string.Equals(configuracao(chaveAntiga), priceId, StringComparison.Ordinal)))
+            if (!string.Equals(configuracao($"Stripe:Prices:{atual}")?.Trim(), priceId, StringComparison.Ordinal)
+                && !string.Equals(configuracao($"Stripe:LegacyPrices:{atual}")?.Trim(), priceId, StringComparison.Ordinal)
+                && !(chaveAntiga != null && string.Equals(configuracao(chaveAntiga)?.Trim(), priceId, StringComparison.Ordinal)))
                 continue;
             if (encontrado != null) return null;
             encontrado = atual;

@@ -10,6 +10,7 @@ using SaaS.Api.Security;
 using SaaS.Api.Services;
 using Stripe;
 using Npgsql;
+using SaaS.Domain.Exceptions;
 
 namespace SaaS.Api.Controllers
 {
@@ -123,13 +124,23 @@ namespace SaaS.Api.Controllers
             {
                 return BadRequest(new { Erro = ex.Message });
             }
+            catch (CheckoutConflitoException ex)
+            {
+                _logger.LogInformation("Checkout bloqueado. UsuarioId={UsuarioId}; Plano={Plano}; Codigo={Codigo}", model.UsuarioId, model.Plano, ex.Codigo);
+                return Conflict(new { Erro = ex.Message, Codigo = ex.Codigo });
+            }
+            catch (CheckoutConfiguracaoException ex)
+            {
+                _logger.LogWarning("Configuracao de checkout invalida. Plano={Plano}; Codigo={Codigo}; Detalhe={Detalhe}", model.Plano, ex.Codigo, ex.Message);
+                return StatusCode(StatusCodes.Status503ServiceUnavailable, new { Erro = ex.Message, Codigo = ex.Codigo });
+            }
             catch (InvalidOperationException ex)
             {
-                _logger.LogWarning(ex, "Configuracao ou estado invalido ao criar checkout de assinatura");
+                _logger.LogWarning(ex, "Estado inesperado ao criar checkout de assinatura");
                 return StatusCode(StatusCodes.Status503ServiceUnavailable, new
                 {
-                    Erro = "O pagamento nao esta disponivel no momento. Verifique a configuracao de precos, URLs e credenciais Stripe no servidor.",
-                    Codigo = "STRIPE_CONFIGURACAO"
+                    Erro = "Não foi possível iniciar a contratação. Consulte o suporte antes de tentar novamente.",
+                    Codigo = "CHECKOUT_ESTADO_INVALIDO"
                 });
             }
             catch (StripeException ex)

@@ -5,6 +5,7 @@ using SaaS.Domain.Enums;
 using SaaS.Domain.Rules;
 using SaaS.Application.Interfaces.Repositories;
 using Stripe;
+using SaaS.Domain.Exceptions;
 
 namespace SaaS.Infrastructure.Services
 {
@@ -39,10 +40,26 @@ namespace SaaS.Infrastructure.Services
                 throw new KeyNotFoundException("Usuário não encontrado.");
 
             if (usuario.Status is StatusAssinatura.ATIVA or StatusAssinatura.CANCELAMENTO_PENDENTE)
-                throw new InvalidOperationException("Utilize o portal para gerenciar uma assinatura existente.");
+                throw new CheckoutConflitoException("ASSINATURA_EXISTENTE", "Já existe uma assinatura nesta conta. Consulte a assinatura ou gerencie o plano atual.");
 
+            // Check configuration before reserving a new checkout.
+            _ = Client;
             if (!await _assinaturaRepository.ReservarCheckoutAsync(usuario.UsuarioId))
-                throw new InvalidOperationException("Ja existe um checkout em andamento. Aguarde ou retome a contratacao anterior.");
+            {
+                var sessionId = await _assinaturaRepository.ObterSessaoCheckoutAtivaAsync(usuario.UsuarioId);
+                if (!string.IsNullOrWhiteSpace(sessionId) && !string.IsNullOrWhiteSpace(usuario.StripeCustomerId))
+                {
+                    var sessao = await new Stripe.Checkout.SessionService(Client).GetAsync(sessionId);
+                    if (sessao.Mode == "subscription" && sessao.CustomerId == usuario.StripeCustomerId
+                        && sessao.Metadata != null
+                        && sessao.Metadata.TryGetValue("usuario_id", out var owner) && owner == usuario.UsuarioId.ToString()
+                        && sessao.Metadata.TryGetValue("price_id", out var preco) && preco == priceId
+                        && sessao.Status == "open" && sessao.ExpiresAt > DateTime.UtcNow
+                        && !string.IsNullOrWhiteSpace(sessao.Url))
+                        return new StripeCheckoutResponseModel { SessionId = sessao.Id, Url = sessao.Url, Status = StatusAssinatura.PENDENTE };
+                }
+                throw new CheckoutConflitoException("CHECKOUT_EM_ANDAMENTO", "Já existe uma contratação em andamento. Retome o mesmo plano ou aguarde a confirmação/expiração do checkout anterior. Não pague novamente se já concluiu o pagamento.");
+            }
 
             try
             {
@@ -59,7 +76,7 @@ namespace SaaS.Infrastructure.Services
         private async Task<StripeCheckoutResponseModel> CriarCheckoutReservadoAsync(
             UsuarioAssinaturaInfoModel usuario, string priceId, string successUrl, string cancelUrl)
         {
-            if (usuario.StripeCustomerId is not null)
+            if (!string.IsNullOrWhiteSpace(usuario.StripeCustomerId))
             {
                 var assinaturas = await new SubscriptionService(Client).ListAsync(new SubscriptionListOptions
                 {
@@ -67,8 +84,8 @@ namespace SaaS.Infrastructure.Services
                     Status = "all",
                     Limit = 100
                 });
-                if (assinaturas.Data.Any(s => s.Status is "active" or "trialing" or "past_due" or "unpaid" or "incomplete"))
-                    throw new InvalidOperationException("Ja existe uma assinatura Stripe em andamento para esta conta.");
+                if (assinaturas.HasMore || assinaturas.Data.Any(s => s.Status is "active" or "trialing" or "past_due" or "unpaid" or "incomplete" or "paused"))
+                    throw new CheckoutConflitoException("ASSINATURA_EXISTENTE", "Já existe uma assinatura ou cobrança em andamento na Stripe. Verifique a assinatura antes de contratar novamente.");
                 
                 }
             var customerId = usuario.StripeCustomerId;
@@ -93,7 +110,7 @@ namespace SaaS.Infrastructure.Services
             var options = new Stripe.Checkout.SessionCreateOptions
             {
                 Mode = "subscription",
-                ExpiresAt = DateTime.UtcNow.AddMinutes(30),
+                ExpiresAt = DateTime.UtcNow.AddMinutes(31),
                 SuccessUrl = successUrl,
                 CancelUrl = cancelUrl,
                 Customer = customerId,
@@ -440,19 +457,25 @@ namespace SaaS.Infrastructure.Services
             var chave = $"Stripe:Prices:{plano}";
             var priceId = ObterConfiguracao(chave, "Preco Stripe do plano nao configurado.").Trim();
             if (!priceId.StartsWith("price_", StringComparison.Ordinal) || priceId.Length <= 6)
-                throw new InvalidOperationException($"Configure {chave.Replace(":", "__")} com um ID de preco (price_...), nao de produto.");
+                throw new CheckoutConfiguracaoException("STRIPE_PRECO_ID_INVALIDO", $"Configure {chave.Replace(":", "__")} com um ID de preço (price_...), não de produto.");
             if (PlanoAssinaturaCatalogo.ResolverPreco(priceId, k => _configuration[k]) != plano)
-                throw new InvalidOperationException($"Configuracao ambigua do preco do plano {plano}. Confira {chave.Replace(":", "__")} e os IDs legados.");
+                throw new CheckoutConfiguracaoException("STRIPE_PRECO_AMBIGUO", $"Configuração ambigua do preço do plano {plano}. Confira {chave.Replace(":", "__")} e os IDs legados.");
             return priceId;
         }
 
         private async Task ValidarPrecoStripeAsync(string plano, string priceId)
         {
             var preco = await new PriceService(Client).GetAsync(priceId);
-            if (!preco.Active || !string.Equals(preco.Currency, "brl", StringComparison.OrdinalIgnoreCase)
-                || preco.Recurring?.Interval != "month" || preco.Recurring?.IntervalCount != 1
-                || preco.UnitAmount != PlanoAssinaturaCatalogo.PrecoMensalCentavos(plano))
-                throw new InvalidOperationException($"Preco incorreto para {plano}. Confira Stripe__Prices__{plano}: deve ser ativo, recorrente mensal, em BRL e no valor do plano.");
+            var chave = $"Stripe__Prices__{plano}";
+            if (!preco.Active)
+                throw new CheckoutConfiguracaoException("STRIPE_PRECO_INATIVO", $"{chave}: o preço cadastrado na Stripe está inativo.");
+            if (!string.Equals(preco.Currency, "brl", StringComparison.OrdinalIgnoreCase))
+                throw new CheckoutConfiguracaoException("STRIPE_PRECO_MOEDA", $"{chave}: o preço deve estar em BRL.");
+            if (preco.Recurring?.Interval != "month" || preco.Recurring?.IntervalCount != 1)
+                throw new CheckoutConfiguracaoException("STRIPE_PRECO_RECORRENCIA", $"{chave}: o preço deve ser recorrente a cada mês.");
+            var esperado = PlanoAssinaturaCatalogo.PrecoMensalCentavos(plano);
+            if (preco.UnitAmount != esperado)
+                throw new CheckoutConfiguracaoException("STRIPE_PRECO_VALOR", $"{chave}: o valor deve ser {esperado} centavos de real por mês.");
         }
 
         private string ObterConfiguracao(string chaveConfiguracao, string mensagemErro)
@@ -460,9 +483,9 @@ namespace SaaS.Infrastructure.Services
             var valor = _configuration[chaveConfiguracao];
 
             if (string.IsNullOrWhiteSpace(valor))
-                throw new InvalidOperationException($"{mensagemErro} Variavel ausente: {chaveConfiguracao.Replace(":", "__")}.");
+                throw new CheckoutConfiguracaoException("STRIPE_VARIAVEL_AUSENTE", $"Variavel ausente: {chaveConfiguracao.Replace(":", "__")}. {mensagemErro}");
 
-            return valor;
+            return valor.Trim();
         }
     }
 }

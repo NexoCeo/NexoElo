@@ -254,6 +254,17 @@ namespace SaaS.Infrastructure.Persistence.Repositories
             return await cmd.ExecuteScalarAsync()!=null;
         }
 
+        public async Task<string?> ObterSessaoCheckoutAtivaAsync(int usuarioId)
+        {
+            await using var conn = new NpgsqlConnection(_connectionString);
+            await conn.OpenAsync();
+            await using var cmd = new NpgsqlCommand(@"
+                SELECT STRIPE_SESSION_ID FROM ASSINATURA_CHECKOUT_LOCK
+                WHERE USUARIO_FK=@id AND EXPIRA_EM >= NOW()", conn);
+            cmd.Parameters.AddWithValue("id", usuarioId);
+            return await cmd.ExecuteScalarAsync() as string;
+        }
+
         public async Task LiberarCheckoutAsync(int usuarioId)
         {
             await using var conn=new NpgsqlConnection(_connectionString);

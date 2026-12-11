@@ -9,6 +9,7 @@ namespace SaaS.Application.Interfaces.Repositories
         Task<bool> WebhookJaProcessadoAsync(string eventId);
         Task MarcarWebhookProcessadoAsync(string eventId);
         Task<bool> ReservarCheckoutAsync(int usuarioId);
+        Task<string?> ObterSessaoCheckoutAtivaAsync(int usuarioId);
         Task LiberarCheckoutAsync(int usuarioId);
         Task RegistrarSessaoCheckoutAsync(int usuarioId, string sessionId);
         Task<UsuarioAssinaturaInfoModel?> ObterAssinaturaUsuario(int usuarioId);
