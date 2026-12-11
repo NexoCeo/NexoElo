@@ -14,6 +14,7 @@ namespace SaaS.Api.Controllers;
 /// <summary>Pagamentos de atendimentos. Não reutiliza nem altera o faturamento das assinaturas.</summary>
 [ApiController]
 [Route("api/pagamentos-agendamento")]
+[TypeFilter(typeof(StripeConnectSchemaFilter))]
 public sealed class PagamentosAgendamentoController : ControllerBase
 {
     private readonly IConfiguration _config;
@@ -78,8 +79,17 @@ public sealed class PagamentosAgendamentoController : ControllerBase
         return (bool)(await cmd.ExecuteScalarAsync() ?? false);
     }
 
+    private async Task GarantirSchema(NpgsqlConnection conn)
+    {
+        await using var cmd=new NpgsqlCommand(@"SELECT to_regclass('public.configuracoes_pagamento_stripe') IS NOT NULL
+            AND to_regclass('public.pagamentos_stripe_webhooks') IS NOT NULL
+            AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='pagamentos_agendamento_asaas' AND column_name='stripe_conta_id')
+            AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='usuarios' AND column_name='cpf_cnpj')",conn);
+        if(await cmd.ExecuteScalarAsync() is not true)throw new StripeConnectSchemaException();
+    }
     private async Task<(string Modalidade, string? Conta)> LerConfig(NpgsqlConnection conn, int recebedorId)
     {
+        await GarantirSchema(conn);
         await using var cmd = new NpgsqlCommand(@"
             SELECT MODALIDADE, STRIPE_CONNECTED_ACCOUNT_ID
               FROM CONFIGURACOES_PAGAMENTO_STRIPE WHERE USUARIO_FK=@id",conn);
@@ -196,6 +206,37 @@ public sealed class PagamentosAgendamentoController : ControllerBase
         return StripeConnectPrefill.Criar(Get(0),Get(1),Get(2),Get(3),Get(4),Get(5),tipo);
     }
 
+    // Recuperação segura de vínculo anterior: somente metadado gravado pela própria
+    // plataforma, nunca por nome/e-mail, nem um acct_ informado pelo navegador.
+    private async Task<string?> RecuperarContaAnterior(HttpClient client,int id)
+    {
+        var next="/v2/core/accounts?limit=100&applied_configurations%5B0%5D=merchant";
+        var matches=new HashSet<string>(StringComparer.Ordinal);
+        var live=Required("PagamentoAgendamento:StripeSecretKey").Contains("_live_",StringComparison.Ordinal);
+        for(var page=0;page<100;page++)
+        {
+            if(!next.StartsWith("/v2/core/accounts?",StringComparison.Ordinal))
+                throw new InvalidOperationException("Paginação Stripe inválida.");
+            using var response=await client.GetAsync("https://api.stripe.com"+next);
+            if(!response.IsSuccessStatusCode)throw new HttpRequestException("Consulta de contas Stripe recusada.");
+            using var doc=JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            foreach(var item in doc.RootElement.GetProperty("data").EnumerateArray())
+            {
+                if(!item.TryGetProperty("metadata",out var meta)||meta.ValueKind!=JsonValueKind.Object||
+                   !meta.TryGetProperty("nexoelo_recebedor_id",out var owner)||owner.ValueKind!=JsonValueKind.String||
+                   owner.GetString()!=id.ToString())continue;
+                if(!item.TryGetProperty("livemode",out var modo)||modo.ValueKind!=(live?JsonValueKind.True:JsonValueKind.False))continue;
+                var account=item.GetProperty("id").GetString();
+                if(!string.IsNullOrWhiteSpace(account)&&account.StartsWith("acct_"))matches.Add(account);
+            }
+            if(matches.Count>1)throw new StripeConnectVinculoException();
+            if(!doc.RootElement.TryGetProperty("next_page_url",out var pageUrl)||pageUrl.ValueKind==JsonValueKind.Null)
+                return matches.SingleOrDefault();
+            next=pageUrl.GetString()??throw new InvalidOperationException("Paginação Stripe inválida.");
+        }
+        throw new InvalidOperationException("Não foi possível concluir a busca por contas anteriores.");
+    }
+
     [HttpPost("conectar-stripe")]
     [Authorize(Roles = "EMPRESA,AUTONOMO")]
     [TypeFilter(typeof(PagamentosPlanoFilter))]
@@ -219,6 +260,9 @@ public sealed class PagamentosAgendamentoController : ControllerBase
                 client.DefaultRequestHeaders.Add("Stripe-Version", "2026-10-28.endive");
 
                 if(cadastro?.AutorizaDados!=true)return BadRequest(new {erro="Autorize o uso dos dados cadastrais para configurar os recebimentos."});
+                accountId=await RecuperarContaAnterior(client,id);
+                if(accountId is null)
+                {
                 Dictionary<string,object> payload;
                 try{payload=await DadosConnect(conn,id,cadastro.TipoPessoa);}
                 catch(ArgumentException ex){return BadRequest(new {erro=ex.Message});}
@@ -283,7 +327,10 @@ public sealed class PagamentosAgendamentoController : ControllerBase
                     throw new InvalidOperationException("Stripe Accounts v2 retornou resposta sem ID da conta.");
 
                 accountId = accountElement.GetString();
+                }
             }
+            catch (StripeConnectVinculoException)
+            {return Conflict(new {erro="Há mais de uma conta Stripe vinculada ao seu cadastro. Solicite conciliação antes de continuar.",codigo="STRIPE_VINCULO_DUPLICADO"});}
             catch (HttpRequestException ex)
             {
                 _logger.LogError(ex, "Falha de comunicação com Stripe Accounts v2 para {RecebedorId}", id);
