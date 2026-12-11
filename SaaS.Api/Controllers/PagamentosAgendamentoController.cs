@@ -501,8 +501,10 @@ public sealed class PagamentosAgendamentoController : ControllerBase
             if(itens.ValueKind==JsonValueKind.Array) foreach(var item in itens.EnumerateArray())
             {
                 var url=AsaasAgendamentos.Texto(item,"onboardingUrl");
-                documentos.Add(new {tipo=AsaasAgendamentos.Texto(item,"type"),status=AsaasAgendamentos.Texto(item,"status"),
-                    descricao=AsaasAgendamentos.Texto(item,"description"),url=AsaasAgendamentos.UrlSegura(url)?url:null});
+                var status=AsaasAgendamentos.Texto(item,"status");
+                documentos.Add(new {id=AsaasAgendamentos.Texto(item,"id"),tipo=AsaasAgendamentos.Texto(item,"type"),status,
+                    descricao=AsaasAgendamentos.Texto(item,"title")??AsaasAgendamentos.Texto(item,"description"),
+                    url=AsaasAgendamentos.UrlSegura(url)?url:null,envioApi=_config.GetValue<bool>("Asaas:BaaSHabilitado")&&string.IsNullOrWhiteSpace(url)&&status is ("NOT_SENT" or "REJECTED")});
             }
             return Ok(documentos);
         }
@@ -538,6 +540,50 @@ public sealed class PagamentosAgendamentoController : ControllerBase
         if (!await rd.ReadAsync()) return null;
         return new Cobranca(rd.GetInt32(0),rd.GetInt32(1),rd.GetInt32(2),rd.GetDecimal(3),
             rd.GetString(4),rd.GetString(5),rd.IsDBNull(6)?null:rd.GetString(6));
+    }
+
+    [HttpPost("documentos-asaas/{grupo}")]
+    [Authorize(Roles="EMPRESA,AUTONOMO")]
+    [TypeFilter(typeof(PagamentosPlanoFilter))]
+    [RequestSizeLimit(11*1024*1024)]
+    public async Task<IActionResult> EnviarDocumentoAsaas(string grupo,[FromForm] IFormFile arquivo)
+    {
+        if(!User.TryGetUsuarioId(out var id))return Unauthorized();
+        if(!_config.GetValue<bool>("Asaas:BaaSHabilitado"))return Conflict(new {erro="Envio integrado de documentos depende da habilitação BaaS."});
+        if(!Guid.TryParse(grupo,out _) || arquivo is null || arquivo.Length<5 || arquivo.Length>10*1024*1024)
+            return BadRequest(new {erro="Selecione um arquivo JPG, PNG ou PDF de até 10 MB."});
+        await using var stream=arquivo.OpenReadStream();
+        var header=new byte[8];var n=await stream.ReadAsync(header);
+        var mime=n>=5&&header.AsSpan(0,5).SequenceEqual("%PDF-"u8)?"application/pdf":
+            n>=3&&header[0]==255&&header[1]==216&&header[2]==255?"image/jpeg":
+            n>=8&&header.AsSpan().SequenceEqual(new byte[]{137,80,78,71,13,10,26,10})?"image/png":null;
+        if(mime is null)return BadRequest(new {erro="Formato de arquivo não permitido."});
+        stream.Position=0;
+        await using var conn=await OpenAsync();
+        var conta=await LerConfig(conn,id);
+        if(conta.Id is null||conta.Chave is null||conta.Ambiente!=Asaas.Ambiente)return Conflict(new {erro="Conta recebedora indisponível."});
+        try
+        {
+            var key=Asaas.Decifrar(conta.Chave,id);
+            var docs=await Asaas.Chamar(HttpMethod.Get,"myAccount/documents",key);
+            var itens=docs.ValueKind==JsonValueKind.Array?docs:docs.TryGetProperty("data",out var data)?data:default;
+            if(itens.ValueKind!=JsonValueKind.Array)return Conflict(new {erro="Não foi possível verificar os documentos pendentes."});
+            var item=itens.EnumerateArray().FirstOrDefault(x=>AsaasAgendamentos.Texto(x,"id")==grupo);
+            if(item.ValueKind!=JsonValueKind.Object)return NotFound();
+            var tipo=AsaasAgendamentos.Texto(item,"type");
+            var status=AsaasAgendamentos.Texto(item,"status");
+            if(!string.IsNullOrWhiteSpace(AsaasAgendamentos.Texto(item,"onboardingUrl"))||status is not ("NOT_SENT" or "REJECTED")||string.IsNullOrWhiteSpace(tipo))
+                return Conflict(new {erro="Este documento não está disponível para envio pela API. Siga o fluxo indicado pelo Asaas."});
+            using var form=new MultipartFormDataContent();
+            var file=new StreamContent(stream);
+            file.Headers.ContentType=new System.Net.Http.Headers.MediaTypeHeaderValue(mime);
+            form.Add(file,"documentFile",mime=="application/pdf"?"documento.pdf":mime=="image/png"?"documento.png":"documento.jpg");
+            form.Add(new StringContent(tipo),"type");
+            await Asaas.Chamar(HttpMethod.Post,"myAccount/documents/"+Uri.EscapeDataString(grupo),key,form);
+            return NoContent();
+        }
+        catch(AsaasFalha ex){return StatusCode(422,new {erro=ex.Detalhe});}
+        catch(Exception ex){_logger.LogWarning("Envio de documento Asaas {Id}: {Tipo}",id,ex.GetType().Name);return StatusCode(503,new {erro="Não foi possível confirmar o envio. Consulte a situação antes de reenviar."});}
     }
 
     private static long Centavos(decimal valor) => checked((long)decimal.Round(valor*100,0,MidpointRounding.AwayFromZero));

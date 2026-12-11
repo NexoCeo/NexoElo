@@ -94,7 +94,8 @@ public sealed class AsaasAgendamentos(IConfiguration config)
         var host=Ambiente=="sandbox"?"https://api-sandbox.asaas.com/v3/":"https://api.asaas.com/v3/";
         using var request=new HttpRequestMessage(method,host+path);
         request.Headers.Add("access_token",key);request.Headers.UserAgent.ParseAdd("NexoElo/1.0");
-        if(body!=null) request.Content=JsonContent.Create(body);
+        if(body is HttpContent content) request.Content=content;
+        else if(body!=null) request.Content=JsonContent.Create(body);
         using var response=await Http.SendAsync(request);
         var conteudo=await response.Content.ReadAsStringAsync();
         if(!response.IsSuccessStatusCode) throw AsaasFalha.Interpretar((int)response.StatusCode,conteudo);

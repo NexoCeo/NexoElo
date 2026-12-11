@@ -16,6 +16,7 @@ public class PagamentosAgendamentoAuthorizationTests
     [InlineData(nameof(PagamentosAgendamentoController.SalvarDadosCadastrais))]
     [InlineData(nameof(PagamentosAgendamentoController.ConectarAsaas))]
     [InlineData(nameof(PagamentosAgendamentoController.DocumentosAsaas))]
+    [InlineData(nameof(PagamentosAgendamentoController.EnviarDocumentoAsaas))]
     [InlineData(nameof(PagamentosAgendamentoController.ListarPendentes))]
     [InlineData(nameof(PagamentosAgendamentoController.ConfirmarPresencial))]
     public void GerenciamentoExigeEmpresaOuAutonomo(string action)
