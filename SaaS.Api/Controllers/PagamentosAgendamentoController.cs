@@ -20,7 +20,7 @@ public sealed class PagamentosAgendamentoController : ControllerBase
     private readonly IConfiguration _config;
     private readonly ILogger<PagamentosAgendamentoController> _logger;
     private readonly string _connectionString;
-    private StripeClient StripeClient => new(Required("PagamentoAgendamento:StripeSecretKey"));
+    private StripeClient StripeClient => new(Required("Stripe:SecretKey"));
 
     public PagamentosAgendamentoController(IConfiguration config, ILogger<PagamentosAgendamentoController> logger)
     {
@@ -104,7 +104,7 @@ public sealed class PagamentosAgendamentoController : ControllerBase
         get
         {
             if(!_config.GetValue<bool>("PagamentoAgendamento:ConnectHabilitado"))return false;
-            var secret=_config["PagamentoAgendamento:StripeSecretKey"]??"";
+            var secret=_config["Stripe:SecretKey"]??"";
             var publica=_config["PagamentoAgendamento:StripePublishableKey"]??"";
             var teste=secret.StartsWith("sk_test_")||secret.StartsWith("rk_test_");
             var producao=secret.StartsWith("sk_live_")||secret.StartsWith("rk_live_");
@@ -118,7 +118,7 @@ public sealed class PagamentosAgendamentoController : ControllerBase
         try
         {
             using var client=new HttpClient {Timeout=TimeSpan.FromSeconds(20)};
-            client.DefaultRequestHeaders.Authorization=new AuthenticationHeaderValue("Bearer",Required("PagamentoAgendamento:StripeSecretKey"));
+            client.DefaultRequestHeaders.Authorization=new AuthenticationHeaderValue("Bearer",Required("Stripe:SecretKey"));
             client.DefaultRequestHeaders.Add("Stripe-Version","2026-10-28.endive");
             using var response=await client.GetAsync("https://api.stripe.com/v2/core/accounts/"+Uri.EscapeDataString(accountId)+"?include%5B0%5D=configuration.merchant");
             if(!response.IsSuccessStatusCode)return (false,false);
@@ -212,7 +212,7 @@ public sealed class PagamentosAgendamentoController : ControllerBase
     {
         var next="/v2/core/accounts?limit=100&applied_configurations%5B0%5D=merchant";
         var matches=new HashSet<string>(StringComparer.Ordinal);
-        var live=Required("PagamentoAgendamento:StripeSecretKey").Contains("_live_",StringComparison.Ordinal);
+        var live=Required("Stripe:SecretKey").Contains("_live_",StringComparison.Ordinal);
         for(var page=0;page<100;page++)
         {
             if(!next.StartsWith("/v2/core/accounts?",StringComparison.Ordinal))
@@ -256,7 +256,7 @@ public sealed class PagamentosAgendamentoController : ControllerBase
             {
                 using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
                 client.DefaultRequestHeaders.Authorization =
-                    new AuthenticationHeaderValue("Bearer", Required("PagamentoAgendamento:StripeSecretKey"));
+                    new AuthenticationHeaderValue("Bearer", Required("Stripe:SecretKey"));
                 client.DefaultRequestHeaders.Add("Stripe-Version", "2026-10-28.endive");
 
                 if(cadastro?.AutorizaDados!=true)return BadRequest(new {erro="Autorize o uso dos dados cadastrais para configurar os recebimentos."});
@@ -371,7 +371,7 @@ public sealed class PagamentosAgendamentoController : ControllerBase
         var publishable=Required("PagamentoAgendamento:StripePublishableKey");
         if(!publishable.StartsWith("pk_"))return StatusCode(503,new {erro="Chave pública Stripe inválida."});
         using var client=new HttpClient {Timeout=TimeSpan.FromSeconds(30)};
-        client.DefaultRequestHeaders.Authorization=new AuthenticationHeaderValue("Bearer",Required("PagamentoAgendamento:StripeSecretKey"));
+        client.DefaultRequestHeaders.Authorization=new AuthenticationHeaderValue("Bearer",Required("Stripe:SecretKey"));
         using var response=await client.PostAsync("https://api.stripe.com/v1/account_sessions",new FormUrlEncodedContent(new Dictionary<string,string>{
             ["account"]=accountId,
             ["components[account_onboarding][enabled]"]="true",
@@ -403,7 +403,7 @@ public sealed class PagamentosAgendamentoController : ControllerBase
         {
             using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
             client.DefaultRequestHeaders.Authorization =
-                new AuthenticationHeaderValue("Bearer", Required("PagamentoAgendamento:StripeSecretKey"));
+                new AuthenticationHeaderValue("Bearer", Required("Stripe:SecretKey"));
             client.DefaultRequestHeaders.Add("Stripe-Version", "2026-10-28.endive");
             var payload = new
             {
@@ -662,7 +662,7 @@ public sealed class PagamentosAgendamentoController : ControllerBase
             form["line_items[1][price_data][product_data][name]"]="Tarifa de processamento Stripe";
         }
         using var http=new HttpClient{Timeout=TimeSpan.FromSeconds(30)};
-        http.DefaultRequestHeaders.Authorization=new AuthenticationHeaderValue("Bearer",Required("PagamentoAgendamento:StripeSecretKey"));
+        http.DefaultRequestHeaders.Authorization=new AuthenticationHeaderValue("Bearer",Required("Stripe:SecretKey"));
         using var req=new HttpRequestMessage(HttpMethod.Post,"https://api.stripe.com/v1/checkout/sessions"){Content=new FormUrlEncodedContent(form)};
         req.Headers.Add("Stripe-Account",a.ContaStripe!);
         req.Headers.Add("Idempotency-Key","nexoelo-agendamento-checkout-direct-"+id+"-"+tentativa);

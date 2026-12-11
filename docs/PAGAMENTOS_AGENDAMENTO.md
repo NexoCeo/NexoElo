@@ -5,17 +5,17 @@ Stripe Billing permanece isolada. Novos pagamentos online usam Direct Charges na
 ## Implantação
 1. Backup Neon e suspensão de novas cobranças. Confirme a coluna usuarios.cpf_cnpj (migration 20261211_documento_usuarios.sql). Execute database/migrations/20261211_stripe_connect_retorno.sql antes do deploy. Não execute as migrations antigas de remoção. Concilie pagamentos/repasses Asaas e contas Stripe antigas cujo vínculo local foi removido antes de criar novas.
 2. Configure Connect e Accounts v2 no Stripe Dashboard: Direct Charges, fees_collector e losses_collector stripe. Homologue PF/PJ/MEI e componentes incorporados.
-3. Render, sem alterar Stripe__SecretKey ou Stripe__WebhookSecret das assinaturas:
+3. Render: reutilize a variável existente Stripe__SecretKey para Billing e Connect. Não altere Stripe__WebhookSecret das assinaturas.
    - PagamentoAgendamento__ConnectHabilitado=false
-   - PagamentoAgendamento__StripeSecretKey=sk_test_...
-   - PagamentoAgendamento__StripePublishableKey=pk_test_...
+   - Stripe__SecretKey: chave compartilhada já existente; não duplicar. A chave pública Connect deve pertencer à mesma conta e ambiente (teste ou produção).
+   - PagamentoAgendamento__StripePublishableKey=pk_... (mesma conta e ambiente de Stripe__SecretKey)
    - PagamentoAgendamento__ConnectWebhookSecret=whsec_... (destino Connected accounts)
    - PagamentoAgendamento__SolicitarPix=false até autorização da capability Pix
    - PagamentoAgendamento__TarifaPixBps=119
    - PagamentoAgendamento__TarifaCartaoBps=399
    - PagamentoAgendamento__TarifaCartaoFixaCentavos=39
 4. Webhook Connect: https://nexoelo.onrender.com/api/pagamentos-agendamento/webhook-connect ; eventos snapshot checkout.session.completed, checkout.session.async_payment_succeeded, checkout.session.async_payment_failed, checkout.session.expired.
-5. Implantar API e frontend coordenadamente após SQL. Habilitar Connect em QA com banco e chaves isolados; validar cadastro, componentes, pagamento, webhook e repasse. Só então habilitar produção. Não trocar ambientes no mesmo banco. Sem Connect habilitado, pagamentos online indisponíveis.
+5. Implantar API e frontend coordenadamente após SQL. Habilitar Connect em QA com banco e chaves isolados (incluindo a chave compartilhada de Billing); validar cadastro, componentes, pagamento, webhook e repasse. Só então habilitar produção. Não trocar ambientes no mesmo banco. Sem Connect habilitado, pagamentos online indisponíveis.
 6. O prestador autoriza o prefill de nome de exibição, e-mail, telefone, CPF/CNPJ numérico e razão social de Empresa. Não presume nome civil a partir de fantasia, endereço a partir de coordenadas, tipo societário ou representante. CNPJ alfanumérico deve ser coletado pela Stripe até confirmar suporte da API. Onboarding incremental: currently_due, futureRequirements omit. A Stripe pode exigir autenticação e verificação documental/facial.
 7. Confirme taxas contratuais antes de habilitar pagamentos. O gross-up é estimado; não garante valor líquido idêntico em todos os cartões, promoções ou estornos. Pagamentos legados não podem ser cobrados novamente. Estornos/disputas ainda exigem conciliação. Preserve credenciais/webhook Asaas enquanto existirem pendências.
 
