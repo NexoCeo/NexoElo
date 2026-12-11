@@ -70,4 +70,11 @@ public class StripeAssinaturaRecuperacaoTests
         repo.Verify(x => x.ObterAssinaturaUsuario(20), Times.Once);
         repo.VerifyNoOtherCalls();
     }
+    [Theory]
+    [InlineData("https://example.com/assinatura", "https://example.com/assinatura?assinatura=sucesso")]
+    [InlineData("https://example.com/planos?plano=PREMIUM&assinatura=cancelada", "https://example.com/planos?plano=PREMIUM&assinatura=sucesso")]
+    public void RetornoCheckoutSempreSinalizaConfirmacao(string entrada, string esperado)
+    {
+        Assert.Equal(esperado, StripePaymentService.PrepararUrlSucesso(entrada));
+    }
 }

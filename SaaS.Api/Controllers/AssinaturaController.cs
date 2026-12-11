@@ -57,6 +57,11 @@ namespace SaaS.Api.Controllers
         {
             if (!User.TryGetUsuarioId(out var id)) return Unauthorized();
             var acesso = await _planos.ConsultarAsync(id);
+            var registro = await _assinaturaRepository.ObterAssinaturaUsuario(id);
+            var sincronizacaoPendente = registro != null &&
+                !string.IsNullOrWhiteSpace(registro.StripeCustomerId) &&
+                acesso.Plano is ("GRATIS" or "SEM_PLANO") &&
+                registro.Status is not (StatusAssinatura.CANCELADA or StatusAssinatura.EXPIRADO);
             var servicos = await _planos.ContarServicosAsync(id);
             var profissionais = User.IsInRole("EMPRESA")
                 ? await _planos.ContarProfissionaisAsync(id)
@@ -71,6 +76,7 @@ namespace SaaS.Api.Controllers
                 acesso.LimiteProfissionais,
                 acesso.DataFim,
                 acesso.Status,
+                SincronizacaoPendente = sincronizacaoPendente,
                 ServicosCadastrados = servicos,
                 ProfissionaisVinculados = profissionais
             });

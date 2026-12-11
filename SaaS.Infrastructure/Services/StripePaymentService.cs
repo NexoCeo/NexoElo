@@ -32,7 +32,7 @@ namespace SaaS.Infrastructure.Services
             if (plano is not ("ESSENCIAL" or "INTERMEDIARIO" or "PREMIUM"))
                 throw new ArgumentException("Selecione um plano valido: ESSENCIAL, INTERMEDIARIO ou PREMIUM.");
             var priceId = ObterPrecoConfigurado(plano);
-            var successUrl = ObterConfiguracao("Stripe:SuccessUrl", "SuccessUrl da Stripe não configurada.");
+            var successUrl = PrepararUrlSucesso(ObterConfiguracao("Stripe:SuccessUrl", "SuccessUrl da Stripe não configurada."));
             var cancelUrl = ObterConfiguracao("Stripe:CancelUrl", "CancelUrl da Stripe não configurada.");
 
             var usuario = await _assinaturaRepository.ObterAssinaturaUsuario(model.UsuarioId);
@@ -450,6 +450,20 @@ namespace SaaS.Infrastructure.Services
                 ["usuario_id"] = usuarioId.ToString(),
                 ["price_id"] = priceId
             };
+        }
+
+        // Keep the return marker independent of the deployed environment URL.
+        // The marker only requests reconciliation; it is never proof of payment.
+        public static string PrepararUrlSucesso(string url)
+        {
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+                (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
+                throw new CheckoutConfiguracaoException("STRIPE_URL_INVALIDA", "Configure Stripe__SuccessUrl com uma URL absoluta válida.");
+            var builder = new UriBuilder(uri);
+            var query = builder.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries)
+                .Where(p => !string.Equals(Uri.UnescapeDataString(p.Split('=', 2)[0]), "assinatura", StringComparison.OrdinalIgnoreCase));
+            builder.Query = string.Join("&", query.Append("assinatura=sucesso"));
+            return builder.Uri.AbsoluteUri;
         }
 
         private string ObterPrecoConfigurado(string plano)
