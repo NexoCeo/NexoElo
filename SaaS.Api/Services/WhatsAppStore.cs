@@ -29,6 +29,7 @@ public sealed class WhatsAppStore
         aes.Encrypt(nonce,data,cipher,tag);
         return Convert.ToBase64String(nonce.Concat(tag).Concat(cipher).ToArray());
     }
+    internal string EncryptForTestConnection(string token)=>Encrypt(token);
     internal string DecryptToken(string encrypted)
     {
         var bytes=Convert.FromBase64String(encrypted);
