@@ -29,6 +29,15 @@ public sealed class WhatsAppStore
         aes.Encrypt(nonce,data,cipher,tag);
         return Convert.ToBase64String(nonce.Concat(tag).Concat(cipher).ToArray());
     }
+    internal string DecryptToken(string encrypted)
+    {
+        var bytes=Convert.FromBase64String(encrypted);
+        if(bytes.Length<=28)throw new CryptographicException("Invalid encrypted token");
+        var plain=new byte[bytes.Length-28];
+        using var aes=new AesGcm(Key(),16);
+        try {aes.Decrypt(bytes.AsSpan(0,12),bytes.AsSpan(28),bytes.AsSpan(12,16),plain);return Encoding.UTF8.GetString(plain);}
+        finally {CryptographicOperations.ZeroMemory(plain);}
+    }
     public async Task SaveConnection(int userId,string waba,string phone,string token,string? displayNumber,string? displayName)
     {
         if (string.IsNullOrWhiteSpace(token)) throw new ArgumentException("Token vazio.");
