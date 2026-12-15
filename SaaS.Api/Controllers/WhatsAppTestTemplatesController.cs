@@ -98,9 +98,26 @@ public sealed class WhatsAppTestTemplatesController : ControllerBase
             if(existing.HasValue)return Ok(new {existente=true,modelo=Describe(model,existing)});
             using var req=Request(HttpMethod.Post);
             req.Content=JsonContent.Create(new {name=model.Name,language="pt_BR",category=model.Category,
-                allow_category_change=false,components=new[]{new {type="BODY",text=model.Body,example=new {body_text=new[]{model.Examples}}}}});
+                parameter_format="POSITIONAL",components=new[]{new {type="BODY",text=model.Body,example=new {body_text=new[]{model.Examples}}}}});
             using var response=await client.SendAsync(req,ct);
-            if(!response.IsSuccessStatusCode)return StatusCode(502,new {erro="A Meta recusou a criação do modelo. Atualize a lista antes de tentar novamente.",metaCodigo=await Code(response,ct)});
+            if(!response.IsSuccessStatusCode)
+            {
+                using var failure=JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+                if(!failure.RootElement.TryGetProperty("error",out var e)||e.ValueKind!=JsonValueKind.Object)
+                    return StatusCode(502,new {erro="A Meta recusou a criação do modelo."});
+                int? Number(string k)=>e.TryGetProperty(k,out var v)&&v.ValueKind==JsonValueKind.Number&&v.TryGetInt32(out var n)?n:null;
+                string? Safe(string k)
+                {
+                    var value=Field(e,k);
+                    if(value==null)return null;
+                    var secret=Setting("AccessToken");
+                    if(!string.IsNullOrEmpty(secret))value=value.Replace(secret,"[oculto]");
+                    value=System.Text.RegularExpressions.Regex.Replace(value,@"(?i)(access_token|client_secret|authorization)\s*[:=]\s*[^\s&,]+","$1=[oculto]");
+                    return value.Length>500?value[..500]:value;
+                }
+                return StatusCode(502,new {erro="A Meta recusou a criação do modelo.",metaCodigo=Number("code"),metaSubcodigo=Number("error_subcode"),
+                    metaDetalhe=Safe("error_user_msg")??Safe("message"),metaTitulo=Safe("error_user_title"),metaTraceId=Safe("fbtrace_id")});
+            }
             using var json=JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
             var id=Field(json.RootElement,"id");
             if(string.IsNullOrWhiteSpace(id))throw new JsonException();
