@@ -51,16 +51,16 @@ public sealed class WhatsAppDispatchWorker : BackgroundService
  JOIN whatsapp_consentimentos k ON k.usuario_id=f.usuario_id AND k.cliente_usuario_id=f.cliente_usuario_id
  AND k.categoria=CASE WHEN f.evento='RECUPERACAO' THEN 'MARKETING' ELSE 'UTILIDADE' END AND k.autorizado
  WHERE f.id=@qid AND f.usuario_id=@owner AND f.estado=@estado
- AND ((f.evento='LEMBRETE' AND w.lembretes AND s.usuario_fk=f.usuario_id AND c.usuario_fk=f.cliente_usuario_id
+ AND ((f.evento='LEMBRETE' AND s.usuario_fk=f.usuario_id AND c.usuario_fk=f.cliente_usuario_id
  AND a.status_agendamento='AGENDADO' AND a.data_agendamento>@agora
  AND a.data_agendamento<=@agora+make_interval(hours=>w.horas_antecedencia)
  AND f.identificador='LEMBRETE:'||a.id_agendamento||':'||to_char(a.data_agendamento,'YYYYMMDDHH24MISS'))
- OR (f.evento IN ('CONFIRMACAO','CANCELAMENTO','REAGENDAMENTO') AND w.confirmacoes
+ OR (f.evento IN ('CONFIRMACAO','CANCELAMENTO','REAGENDAMENTO')
  AND s.usuario_fk=f.usuario_id AND c.usuario_fk=f.cliente_usuario_id
  AND ((f.evento='CANCELAMENTO' AND a.status_agendamento='CANCELADO')
  OR (f.evento IN ('CONFIRMACAO','REAGENDAMENTO') AND a.status_agendamento IN ('AGENDADO','CONFIRMADO') AND a.data_agendamento>@agora))
  AND f.identificador=lower(f.evento)||':'||a.id_agendamento||':'||to_char(a.data_agendamento,'YYYYMMDDHH24MISS'))
- OR (f.evento='RECUPERACAO' AND w.promocoes AND EXISTS(
+ OR (f.evento='RECUPERACAO' AND EXISTS(
  SELECT 1 FROM agendamentos b JOIN servicos bs ON bs.id_servico=b.servico_fk
  JOIN clientes bc ON bc.id_cliente=b.cliente_fk
  WHERE bs.usuario_fk=f.usuario_id AND bc.usuario_fk=f.cliente_usuario_id AND b.status_agendamento='CONCLUIDO'
