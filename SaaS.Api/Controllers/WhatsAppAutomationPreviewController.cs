@@ -33,7 +33,7 @@ public sealed class WhatsAppAutomationPreviewController : ControllerBase
         var ct=HttpContext.RequestAborted;
         await using var db=new NpgsqlConnection(_config.GetConnectionString("DefaultConnection"));
         await db.OpenAsync(ct);
-        var agora=DateTime.SpecifyKind(TimeZoneInfo.ConvertTimeBySystemTimeZoneId(DateTimeOffset.UtcNow,"America/Sao_Paulo").DateTime,DateTimeKind.Unspecified);
+        var agora=DateTime.SpecifyKind(DateTime.UtcNow,DateTimeKind.Unspecified);
         // O titular é o proprietário do serviço, não o profissional executor.
         // Dados de serviços adicionais também são filtrados pelo titular.
         const string baseSql=@"
@@ -70,7 +70,7 @@ WITH base AS (
             while(await rd.ReadAsync(ct))
             {
                 lembretes=rd.GetInt64(4);
-                var data=rd.GetDateTime(3);
+                var data=TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(rd.GetDateTime(3),DateTimeKind.Utc),TimeZoneInfo.FindSystemTimeZoneById("America/Sao_Paulo"));
                 samples.Add(new {cliente=rd.GetString(0),servico=rd.GetString(1),estabelecimento=rd.GetString(2),
                     data=data.ToString("dd/MM/yyyy",CultureInfo.InvariantCulture),hora=data.ToString("HH:mm",CultureInfo.InvariantCulture)});
             }
