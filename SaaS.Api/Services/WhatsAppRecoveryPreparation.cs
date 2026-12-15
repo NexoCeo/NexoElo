@@ -19,7 +19,7 @@ public sealed class WhatsAppRecoveryPreparation
  JOIN usuarios cu ON cu.id_usuario=cl.usuario_fk
  JOIN agendamentos a ON a.cliente_fk=i.cliente_fk
  JOIN servicos s ON s.id_servico=a.servico_fk AND s.usuario_fk=@UsuarioId
- JOIN whatsapp_conexoes w ON w.usuario_id=@UsuarioId AND w.status='CONECTADO' AND w.promocoes
+ JOIN whatsapp_conexoes w ON w.usuario_id=@UsuarioId AND w.status='CONECTADO'
  JOIN whatsapp_consentimentos consent ON consent.usuario_id=@UsuarioId AND consent.cliente_usuario_id=cl.usuario_fk
  AND consent.categoria='MARKETING' AND consent.autorizado
  WHERE i.segmento='inactive' AND a.status_agendamento='CONCLUIDO' AND a.data_agendamento<@Inicio
