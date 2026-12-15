@@ -13,6 +13,28 @@ public sealed class WhatsAppConsentController : ControllerBase
 {
     private readonly IConfiguration _config;
     public WhatsAppConsentController(IConfiguration config)=>_config=config;
+    [HttpGet]
+    public async Task<IActionResult> List()
+    {
+        if(!User.TryGetUsuarioId(out var cliente))return Unauthorized();
+        var ct=HttpContext.RequestAborted;
+        await using var db=new NpgsqlConnection(_config.GetConnectionString("DefaultConnection"));
+        await db.OpenAsync(ct);
+        await using var cmd=new NpgsqlCommand(@"
+ SELECT DISTINCT u.id_usuario,coalesce(nullif(e.nome_fantasia,''),u.nome_usuario),
+ coalesce(k.autorizado,false),coalesce(m.autorizado,false)
+ FROM agendamentos a JOIN clientes c ON c.id_cliente=a.cliente_fk
+ JOIN servicos s ON s.id_servico=a.servico_fk JOIN usuarios u ON u.id_usuario=s.usuario_fk
+ LEFT JOIN empresas e ON e.usuario_fk=u.id_usuario
+ LEFT JOIN whatsapp_consentimentos k ON k.usuario_id=u.id_usuario AND k.cliente_usuario_id=@cliente AND k.categoria='UTILIDADE'
+ LEFT JOIN whatsapp_consentimentos m ON m.usuario_id=u.id_usuario AND m.cliente_usuario_id=@cliente AND m.categoria='MARKETING'
+ WHERE c.usuario_fk=@cliente AND u.tipo_usuario IN ('EMPRESA','AUTONOMO') ORDER BY 2",db);
+        cmd.Parameters.AddWithValue("cliente",cliente);
+        var items=new List<object>();
+        await using var rd=await cmd.ExecuteReaderAsync(ct);
+        while(await rd.ReadAsync(ct))items.Add(new {prestadorId=rd.GetInt32(0),nome=rd.GetString(1),utilidade=rd.GetBoolean(2),marketing=rd.GetBoolean(3)});
+        return Ok(items);
+    }
     public sealed record Preference(bool Autorizado);
     [HttpPut("{prestadorId:int}/{categoria}")]
     public async Task<IActionResult> Update(int prestadorId,string categoria,[FromBody] Preference preference)
