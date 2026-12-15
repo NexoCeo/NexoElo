@@ -54,12 +54,12 @@ public sealed class WhatsAppTokenReservation
         }
         await using(var cmd=new NpgsqlCommand(@"INSERT INTO whatsapp_consumo_tokens(usuario_id,competencia,identificador,tokens,categoria)
  SELECT @id,@mes,@evento,@tokens,@categoria
- WHERE EXISTS(SELECT 1 FROM whatsapp_conexoes WHERE usuario_id=@id AND status='CONECTADO' AND (NOT @marketing OR promocoes))
+ WHERE EXISTS(SELECT 1 FROM whatsapp_conexoes WHERE usuario_id=@id AND status='CONECTADO')
  AND NOT EXISTS(SELECT 1 FROM whatsapp_consumo_tokens WHERE usuario_id=@id AND identificador=@evento)
  ON CONFLICT DO NOTHING",db,tx))
         {
             cmd.Parameters.AddWithValue("id",ownerId);cmd.Parameters.AddWithValue("mes",mes);
-            cmd.Parameters.AddWithValue("evento",eventId);cmd.Parameters.AddWithValue("marketing",marketing);
+            cmd.Parameters.AddWithValue("evento",eventId);
             cmd.Parameters.AddWithValue("tokens",marketing?WhatsAppPlano.CustoMarketing:WhatsAppPlano.CustoUtilidade);
             cmd.Parameters.AddWithValue("categoria",marketing?"MARKETING":"UTILIDADE");
             if(await cmd.ExecuteNonQueryAsync(ct)!=1)return false;
