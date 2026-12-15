@@ -74,6 +74,7 @@ public sealed class WhatsappWebhookController : ControllerBase
                             var stamp = item.TryGetProperty("timestamp", out var ts) ? ts.GetString() : null;
                             if (string.IsNullOrEmpty(wamid) || string.IsNullOrEmpty(state)) continue;
                             await _store.SaveWebhook($"status:{wamid}:{state}:{stamp}", phone, wamid, "status", state);
+                            await _store.ReconcileQueueAsync(phone,wamid);
                         }
                     if (value.TryGetProperty("messages", out var messages))
                         foreach (var item in messages.EnumerateArray())
