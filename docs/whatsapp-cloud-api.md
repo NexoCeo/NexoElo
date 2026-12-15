@@ -48,3 +48,19 @@ O frontend lança ES v5, com onboarding de números do WhatsApp Business app hab
 Na Meta, confirmar que a configuração de Login para Empresas inclui WhatsApp e permite coexistência, permissões avançadas e acesso de Tech Provider. O número precisa ser elegível e estar no WhatsApp Business app (não no WhatsApp pessoal). Habilitar os campos account_update, history, smb_app_state_sync e smb_message_echoes além de messages. **Ainda não há ingestão/sincronização completa de contatos, histórico e ecos de mensagens, nem tratamento de offboarding remoto.** Meta exige sincronização em até 24 horas após onboarding; usar apenas testes controlados até completar esse pipeline e os requisitos de privacidade/consentimento. Se a janela expirar, poderá ser necessário desconectar pela opção Business Platform do app e refazer o cadastro. Não importar histórico ou enviar mensagens automaticamente nesta etapa.
 
 Referências: https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/version-5/ e https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users/.
+
+
+## Modo de teste isolado (numero proprio)
+As variaveis abaixo sao configuradas no Render; nenhuma credencial deve ir para GitHub:
+- WhatsApp__TestMode__Enabled=true (desativado por padrao)
+- WhatsApp__TestMode__PhoneNumberId: ID do numero de producao proprio
+- WhatsApp__TestMode__WabaId: ID da conta que contem o numero
+- WhatsApp__TestMode__AccessToken: token novo com acesso a conta e envio
+- WhatsApp__TestMode__AllowedUserId: ID numerico do usuario autenticado autorizado (EMPRESA/AUTONOMO)
+- WhatsApp__TestMode__Recipient: unico destinatario de teste, em formato internacional somente digitos
+
+Tambem exige WhatsApp__Enabled=true. Sem usuario autorizado o endpoint retorna 404 (para usuarios autenticados com papel permitido); sem configuracao valida, o envio retorna 503.
+- GET /api/WhatsappBusiness/test-mode/status
+- POST /api/WhatsappBusiness/test-mode/enviar, JSON {"text":"Teste NexoElo"}
+
+O destinatario deve iniciar a conversa pelo WhatsApp antes do teste de texto (janela de atendimento de 24h). Antes de cada envio, o backend verifica se o numero pertence a WABA acessivel pelo token. HTTP 200 com aceito=true significa aceitacao, nao entrega; correlacionar mensagemId com o webhook. Nao ha disparo automatico, integracao de franquia, armazenamento do token de teste na tabela de prestadores nem suporte a templates neste modo. Usar apenas destinatario proprio/consentido. Assinatura da WABA ao app e campo messages devem estar configurados para receber eventos. Desativar o modo apos os testes.
