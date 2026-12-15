@@ -19,6 +19,23 @@ public class WhatsAppPlanoTests
     public void FranquiaDependeDoPlanoAtivo(string plano,bool ativo,int esperado)
         =>Assert.Equal(esperado,WhatsAppPlano.LimiteMensal(plano,ativo));
 
+    [Theory]
+    [InlineData("PREMIUM",true,440)]
+    [InlineData("INTERMEDIARIO",true,0)]
+    [InlineData("PREMIUM",false,0)]
+    public void TetoMarketing(string plano,bool ativo,int esperado)
+        =>Assert.Equal(esperado,WhatsAppPlano.LimiteMarketing(plano,ativo));
+
+    [Theory]
+    [InlineData(1000,0,0,0,true,false)]
+    [InlineData(2200,440,430,430,true,true)]
+    [InlineData(2200,440,440,440,true,false)]
+    [InlineData(2200,440,2191,0,true,false)]
+    [InlineData(2200,440,2199,440,false,true)]
+    [InlineData(2200,440,2200,440,false,false)]
+    public void ConsumoRespeitaAmbosTetos(int total,int marketing,long usados,long usadosMarketing,bool promocional,bool esperado)
+        =>Assert.Equal(esperado,WhatsAppPlano.PodeConsumir(total,marketing,usados,usadosMarketing,promocional));
+
     [Fact]
     public void CompetenciaViraAMeiaNoiteDeSaoPaulo()
     {
