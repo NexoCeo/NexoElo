@@ -39,7 +39,7 @@ public sealed class WhatsAppAutomationWorker : BackgroundService
         try
         {
             var ids=new List<int>();
-            await using(var cmd=new NpgsqlCommand("SELECT usuario_id FROM whatsapp_conexoes WHERE status='CONECTADO' AND lembretes ORDER BY usuario_id",db))
+            await using(var cmd=new NpgsqlCommand("SELECT usuario_id FROM whatsapp_conexoes WHERE status='CONECTADO' AND (lembretes OR promocoes) ORDER BY usuario_id",db))
             await using(var rd=await cmd.ExecuteReaderAsync(ct))
                 while(await rd.ReadAsync(ct))ids.Add(rd.GetInt32(0));
             var now=DateTime.SpecifyKind(DateTime.UtcNow,DateTimeKind.Unspecified);
@@ -70,6 +70,11 @@ public sealed class WhatsAppAutomationWorker : BackgroundService
                     var plano=await planos.ConsultarAsync(id);
                     if(WhatsAppPlano.LimiteMensal(plano.Plano,plano.AcessoAtivo)>0)
                         await new WhatsAppReminderPreparation(_config).PrepareAsync(id,ct);
+                    if(WhatsAppPlano.LimiteMarketing(plano.Plano,plano.AcessoAtivo)>0)
+                    {
+                        var end=DateTimeOffset.UtcNow;
+                        await new WhatsAppRecoveryPreparation(_config).PrepareAsync(id,end.AddMonths(-3),end,ct);
+                    }
                 }
                 catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}
                 catch(Exception ex){_logger.LogWarning("WhatsApp owner preparation failed: {Type}",ex.GetType().Name);}
