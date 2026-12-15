@@ -189,11 +189,10 @@ public sealed class WhatsappBusinessController : ControllerBase
     public async Task<IActionResult> Preferences([FromBody] PreferenciasWhatsApp pref)
     {
         var acesso=await AcessoWhatsApp();if(acesso is null)return Denied();
-        if(pref.Promocoes && acesso.Value.LimiteMarketing==0)return StatusCode(403,new {erro="Campanhas promocionais exclusivas do plano Premium.",codigo="WHATSAPP_MARKETING_PLANO"});
         var id=acesso.Value.Id;
         if(pref.HorasAntecedencia is <1 or >168 || pref.LimiteMensalReais is <0 or >100000)
             return BadRequest(new {erro="Configuracoes fora dos limites permitidos."});
-        try {await _store.UpdatePreferences(id,pref.Confirmacoes,pref.Lembretes,pref.Promocoes,pref.HorasAntecedencia,pref.LimiteMensalReais);}
+        try {await _store.UpdatePreferences(id,true,true,acesso.Value.LimiteMarketing>0,pref.HorasAntecedencia,pref.LimiteMensalReais);}
         catch(KeyNotFoundException){return NotFound(new {erro="Conexao nao encontrada."});}
         return NoContent();
     }
