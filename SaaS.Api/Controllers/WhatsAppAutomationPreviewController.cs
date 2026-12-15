@@ -21,10 +21,11 @@ public sealed class WhatsAppAutomationPreviewController : ControllerBase
     { _config=config; _planos=planos; }
 
     [HttpGet("previa")]
-    public async Task<IActionResult> Preview([FromQuery]int dias=90)
+    public async Task<IActionResult> Preview([FromQuery] DateTimeOffset? inicioPeriodo=null,[FromQuery] DateTimeOffset? fimPeriodo=null)
     {
         if(!User.TryGetUsuarioId(out var id))return Unauthorized();
-        if(dias is <30 or >365)return BadRequest(new {erro="Período deve estar entre 30 e 365 dias."});
+        if(inicioPeriodo.HasValue!=fimPeriodo.HasValue || (inicioPeriodo.HasValue && (fimPeriodo!.Value<=inicioPeriodo.Value || (fimPeriodo.Value-inicioPeriodo.Value).TotalDays>733)))
+            return BadRequest(new {erro="Período inválido. Informe um intervalo de até 24 meses."});
         var plano=await _planos.ConsultarAsync(id);
         var limite=WhatsAppPlano.LimiteMensal(plano.Plano,plano.AcessoAtivo);
         if(limite==0)return StatusCode(403,new {erro="WhatsApp indisponível neste plano."});
@@ -57,7 +58,8 @@ WITH base AS (
  FROM contatos
 )";
         var samples=new List<object>();
-        long lembretes=0,inativos=0;
+        long lembretes=0;
+        long? inativos=null, inativosMetricas=null;
         await using(var cmd=new NpgsqlCommand(baseSql+@"
  SELECT cliente,servico,estabelecimento,data,count(*) OVER()::bigint
  FROM validos WHERE status='AGENDADO' AND data>@agora AND data<=@fim AND celular IS NOT NULL
@@ -73,18 +75,40 @@ WITH base AS (
                     data=data.ToString("dd/MM/yyyy",CultureInfo.InvariantCulture),hora=data.ToString("HH:mm",CultureInfo.InvariantCulture)});
             }
         }
-        if(marketing)
+        if(marketing && inicioPeriodo.HasValue)
         {
-            await using var cmd=new NpgsqlCommand(baseSql+@"
- SELECT count(*)::bigint FROM (
- SELECT cliente_id FROM validos WHERE status='CONCLUIDO' AND data<=@agora AND celular IS NOT NULL
- GROUP BY cliente_id HAVING max(data)<=@corte
- AND NOT EXISTS(SELECT 1 FROM base b WHERE b.cliente_id=validos.cliente_id AND b.status='AGENDADO' AND b.data>=@agora)
- ) candidatos",db);
-            cmd.Parameters.AddWithValue("id",id);cmd.Parameters.AddWithValue("agora",agora);cmd.Parameters.AddWithValue("corte",agora.AddDays(-dias));
-            inativos=Convert.ToInt64(await cmd.ExecuteScalarAsync(ct));
+            // Mesma fonte e mesmos parâmetros do endpoint de métricas.
+            // O resultado histórico não autoriza contato: verificamos retornos posteriores,
+            // telefone e agendamentos futuros no escopo do estabelecimento.
+            var inicio=DateTime.SpecifyKind(inicioPeriodo.Value.UtcDateTime,DateTimeKind.Unspecified);
+            var fim=DateTime.SpecifyKind(fimPeriodo!.Value.UtcDateTime,DateTimeKind.Unspecified);
+            await using var cmd=new NpgsqlCommand(@"
+ WITH segmentos(cliente_fk,nome,atuais,anteriores,ultimo,segmento,dias_retorno,retornos) AS (
+ "+CustomerRecurrenceQuery.Sql+@"
+ ), inativos AS (
+ SELECT cliente_fk,ultimo FROM segmentos WHERE segmento='inactive'
+ )
+ SELECT count(*)::bigint, count(*) FILTER (WHERE
+ cu.tipo_usuario='CLIENTE'
+ AND regexp_replace(coalesce(cu.telefone_usuario,''),'[^0-9]','','g') ~ '^(55)?[1-9][0-9]9[0-9]{8}$'
+ AND EXISTS(SELECT 1 FROM agendamentos a JOIN servicos s ON s.id_servico=a.servico_fk
+ WHERE a.cliente_fk=i.cliente_fk AND s.usuario_fk=@UsuarioId AND a.status_agendamento='CONCLUIDO' AND a.data_agendamento<@Inicio)
+ AND NOT EXISTS(SELECT 1 FROM agendamentos a JOIN servicos s ON s.id_servico=a.servico_fk
+ WHERE a.cliente_fk=i.cliente_fk AND (s.usuario_fk=@UsuarioId OR a.prestador_fk=@UsuarioId)
+ AND ((a.status_agendamento='CONCLUIDO' AND a.data_agendamento>=@Inicio)
+ OR (a.status_agendamento='AGENDADO' AND a.data_agendamento>=@agora)))
+ )::bigint
+ FROM inativos i LEFT JOIN clientes cl ON cl.id_cliente=i.cliente_fk
+ LEFT JOIN usuarios cu ON cu.id_usuario=cl.usuario_fk",db);
+            cmd.Parameters.AddWithValue("UsuarioId",id);
+            cmd.Parameters.AddWithValue("Inicio",inicio);
+            cmd.Parameters.AddWithValue("Fim",fim);
+            cmd.Parameters.Add("ProfissionalId",NpgsqlTypes.NpgsqlDbType.Integer).Value=DBNull.Value;
+            cmd.Parameters.AddWithValue("agora",agora);
+            await using var rd=await cmd.ExecuteReaderAsync(ct);
+            if(await rd.ReadAsync(ct)){inativosMetricas=rd.GetInt64(0);inativos=rd.GetInt64(1);}
         }
-        return Ok(new {dias,marketingPermitido=marketing,lembretes24h=lembretes,inativosPotenciais=marketing?(long?)inativos:null,
+        return Ok(new {marketingPermitido=marketing,lembretes24h=lembretes,inativosMetricas,inativosPotenciais=inativos,
             exemplosLembrete=samples,enviosDisponiveis=false,consentimentoValidado=false});
     }
 }
