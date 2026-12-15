@@ -46,26 +46,28 @@ ON CONFLICT(usuario_id) DO UPDATE SET
         cmd.Parameters.AddWithValue("nome",(object?)displayName ?? DBNull.Value);
         await cmd.ExecuteNonQueryAsync();
     }
-    public async Task<object> Status(int userId,int limite,bool integracaoDisponivel)
+    public async Task<object> Status(int userId,int limite,int limiteMarketing,bool integracaoDisponivel)
     {
         await using var db=Connection(); await db.OpenAsync();
         var competencia=WhatsAppPlano.Competencia(DateTimeOffset.UtcNow);
-        long usados;
-        await using(var consumo=new NpgsqlCommand(@"SELECT COALESCE(SUM(tokens),0)::bigint FROM whatsapp_consumo_tokens
+        long usados,marketingUsados;
+        await using(var consumo=new NpgsqlCommand(@"SELECT COALESCE(SUM(tokens),0)::bigint, COALESCE(SUM(tokens) FILTER (WHERE to_jsonb(whatsapp_consumo_tokens)->>'categoria'='MARKETING'),0)::bigint FROM whatsapp_consumo_tokens
             WHERE usuario_id=@id AND competencia=@mes",db))
         {
             consumo.Parameters.AddWithValue("id",userId);
             consumo.Parameters.AddWithValue("mes",competencia);
-            usados=Convert.ToInt64(await consumo.ExecuteScalarAsync());
+            await using var leitor=await consumo.ExecuteReaderAsync();
+            await leitor.ReadAsync(); usados=leitor.GetInt64(0); marketingUsados=leitor.GetInt64(1);
         }
         var tokens=new {limite,usados,disponiveis=Math.Max(0L,limite-usados),
-            competencia=competencia.ToString("yyyy-MM"),renovaEm=competencia.AddMonths(1).ToString("yyyy-MM-dd")};
+            marketing=new {limite=limiteMarketing,usados=marketingUsados,disponiveis=Math.Min(Math.Max(0L,limiteMarketing-marketingUsados),Math.Max(0L,limite-usados)),custoPorMensagem=WhatsAppPlano.CustoMarketing},
+            custoUtilidade=WhatsAppPlano.CustoUtilidade,competencia=competencia.ToString("yyyy-MM"),renovaEm=competencia.AddMonths(1).ToString("yyyy-MM-dd")};
         await using var cmd=new NpgsqlCommand(@"SELECT numero,nome_exibicao,status,confirmacoes,lembretes,promocoes,horas_antecedencia,limite_mensal_reais FROM whatsapp_conexoes WHERE usuario_id=@id",db);
         cmd.Parameters.AddWithValue("id",userId);
         await using var rd=await cmd.ExecuteReaderAsync();
         if (!await rd.ReadAsync()) return new {conectado=false,status="NAO_CONFIGURADO",faturamento="META_DIRETO",confirmacoes=false,lembretes=false,promocoes=false,consumoMes=0,mensagensEnviadas=0,mensagensEntregues=0,mensagensFalhas=0,integracaoDisponivel,tokens,enviosDisponiveis=false};
         return new {conectado=rd.GetString(2)=="CONECTADO",numero=rd.IsDBNull(0)?null:rd.GetString(0),nomeExibicao=rd.IsDBNull(1)?null:rd.GetString(1),status=rd.GetString(2),faturamento="META_DIRETO",
-          confirmacoes=rd.GetBoolean(3),lembretes=rd.GetBoolean(4),promocoes=rd.GetBoolean(5),horasAntecedencia=rd.GetInt32(6),limiteMensalReais=rd.GetDecimal(7),
+          confirmacoes=rd.GetBoolean(3),lembretes=rd.GetBoolean(4),promocoes=limiteMarketing>0 && rd.GetBoolean(5),horasAntecedencia=rd.GetInt32(6),limiteMensalReais=rd.GetDecimal(7),
           consumoMes=0,mensagensEnviadas=0,mensagensEntregues=0,mensagensFalhas=0,integracaoDisponivel,tokens,enviosDisponiveis=false};
     }
     public async Task UpdatePreferences(int id,bool confirmations,bool reminders,bool marketing,int hours,decimal limit)
