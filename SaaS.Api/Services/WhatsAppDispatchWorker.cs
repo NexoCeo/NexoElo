@@ -55,6 +55,11 @@ public sealed class WhatsAppDispatchWorker : BackgroundService
  AND a.status_agendamento='AGENDADO' AND a.data_agendamento>@agora
  AND a.data_agendamento<=@agora+make_interval(hours=>w.horas_antecedencia)
  AND f.identificador='LEMBRETE:'||a.id_agendamento||':'||to_char(a.data_agendamento,'YYYYMMDDHH24MISS'))
+ OR (f.evento IN ('CONFIRMACAO','CANCELAMENTO','REAGENDAMENTO') AND w.confirmacoes
+ AND s.usuario_fk=f.usuario_id AND c.usuario_fk=f.cliente_usuario_id
+ AND ((f.evento='CANCELAMENTO' AND a.status_agendamento='CANCELADO')
+ OR (f.evento IN ('CONFIRMACAO','REAGENDAMENTO') AND a.status_agendamento IN ('AGENDADO','CONFIRMADO') AND a.data_agendamento>@agora))
+ AND f.identificador=lower(f.evento)||':'||a.id_agendamento||':'||to_char(a.data_agendamento,'YYYYMMDDHH24MISS'))
  OR (f.evento='RECUPERACAO' AND w.promocoes AND EXISTS(
  SELECT 1 FROM agendamentos b JOIN servicos bs ON bs.id_servico=b.servico_fk
  JOIN clientes bc ON bc.id_cliente=b.cliente_fk
@@ -89,7 +94,7 @@ public sealed class WhatsAppDispatchWorker : BackgroundService
             {stale.Parameters.AddWithValue("owner",owner);await stale.ExecuteNonQueryAsync(ct);}
             var ids=new List<long>();
             await using(var list=new NpgsqlCommand(@"SELECT id FROM whatsapp_fila WHERE usuario_id=@owner AND estado='PREPARADO'
- AND evento IN ('LEMBRETE','RECUPERACAO') AND agendado_para<=now() ORDER BY agendado_para,id LIMIT 20",db))
+ AND evento IN ('LEMBRETE','RECUPERACAO','CONFIRMACAO','CANCELAMENTO','REAGENDAMENTO') AND agendado_para<=now() ORDER BY agendado_para,id LIMIT 20",db))
             {
                 list.Parameters.AddWithValue("owner",owner);
                 await using var rd=await list.ExecuteReaderAsync(ct);
