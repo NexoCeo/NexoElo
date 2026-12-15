@@ -150,6 +150,7 @@ public sealed class WhatsAppDispatchWorker : BackgroundService
             finish.Parameters.AddWithValue("id",id);finish.Parameters.AddWithValue("owner",owner);
             await finish.ExecuteNonQueryAsync(CancellationToken.None);
         }
+        if(result.Wamid!=null)await scope.ServiceProvider.GetRequiredService<WhatsAppStore>().ReconcileQueueAsync(c.Phone,result.Wamid);
     }
     private static async Task CancelPrepared(NpgsqlConnection db,int owner,long id,CancellationToken ct)
     {
