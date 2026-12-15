@@ -82,6 +82,10 @@ public sealed class WhatsappWebhookController : ControllerBase
                             var wamid = item.TryGetProperty("id", out var mid) ? mid.GetString() : null;
                             if (!string.IsNullOrEmpty(wamid))
                                 await _store.SaveWebhook($"incoming:{wamid}", phone, wamid, "incoming", null);
+                            if(item.TryGetProperty("text",out var text) && text.TryGetProperty("body",out var body)
+                                && string.Equals(body.GetString()?.Trim(),"SAIR",StringComparison.OrdinalIgnoreCase)
+                                && item.TryGetProperty("from",out var sender))
+                                await _store.OptOutMarketingAsync(phone,sender.GetString());
                         }
                 }
             }
