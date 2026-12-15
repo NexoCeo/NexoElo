@@ -118,4 +118,35 @@ ON CONFLICT(usuario_id) DO UPDATE SET
         cmd.Parameters.AddWithValue("phone",phone);cmd.Parameters.AddWithValue("wamid",wamid);
         await cmd.ExecuteNonQueryAsync();
     }
+
+    public async Task OptOutMarketingAsync(string? phone,string? sender)
+    {
+        if(!WhatsAppSignupAssets.IdValido(phone))return;
+        var normalized=WhatsAppTemplateDispatch.NormalizePhone(sender);
+        if(normalized==null)return;
+        await using var db=Connection();await db.OpenAsync();
+        await using(var check=new NpgsqlCommand("SELECT to_regclass('public.whatsapp_consentimentos') IS NOT NULL AND to_regclass('public.whatsapp_fila') IS NOT NULL",db))
+            if(!Convert.ToBoolean(await check.ExecuteScalarAsync()))return;
+        await using var tx=await db.BeginTransactionAsync();
+        await using(var cmd=new NpgsqlCommand(@"
+ UPDATE whatsapp_consentimentos k SET autorizado=false,origem='WHATSAPP_SAIR',atualizado_em=now()
+ FROM whatsapp_conexoes w, usuarios u
+ WHERE w.phone_number_id=@phone AND w.usuario_id=k.usuario_id AND u.id_usuario=k.cliente_usuario_id
+ AND k.categoria='MARKETING' AND regexp_replace(coalesce(u.telefone_usuario,''),'[^0-9]','','g') IN (@sender,substring(@sender from 3))",db,tx))
+        {
+            cmd.Parameters.AddWithValue("phone",phone!);cmd.Parameters.AddWithValue("sender",normalized);
+            await cmd.ExecuteNonQueryAsync();
+        }
+        await using(var cmd=new NpgsqlCommand(@"
+ UPDATE whatsapp_fila f SET estado='CANCELADO',atualizado_em=now()
+ FROM whatsapp_conexoes w, usuarios u
+ WHERE w.phone_number_id=@phone AND w.usuario_id=f.usuario_id AND u.id_usuario=f.cliente_usuario_id
+ AND f.evento='RECUPERACAO' AND f.estado='PREPARADO'
+ AND regexp_replace(coalesce(u.telefone_usuario,''),'[^0-9]','','g') IN (@sender,substring(@sender from 3))",db,tx))
+        {
+            cmd.Parameters.AddWithValue("phone",phone!);cmd.Parameters.AddWithValue("sender",normalized);
+            await cmd.ExecuteNonQueryAsync();
+        }
+        await tx.CommitAsync();
+    }
 }
