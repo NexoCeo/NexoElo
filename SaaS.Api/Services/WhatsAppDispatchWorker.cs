@@ -15,6 +15,12 @@ public sealed class WhatsAppDispatchWorker : BackgroundService
     private bool Enabled=>_config.GetValue<bool>("WhatsApp:Enabled") && _config.GetValue<bool>("WhatsApp:CommercialSendingEnabled");
     // Roll out one explicitly approved tenant at a time, after billing verification.
     private int Owner=>_config.GetValue<int>("WhatsApp:DispatchAllowedUserId");
+    // Current rollout is homologation only: fail closed if any test asset differs.
+    private bool TestAllowed(int owner,Candidate c)=>_config.GetValue<bool>("WhatsApp:TestMode:Enabled")
+        && owner==_config.GetValue<int>("WhatsApp:TestMode:AllowedUserId")
+        && c.Recipient==WhatsAppTemplateDispatch.NormalizePhone(_config["WhatsApp:TestMode:Recipient"])
+        && c.Phone==_config["WhatsApp:TestMode:PhoneNumberId"]
+        && c.Waba==_config["WhatsApp:TestMode:WabaId"];
     private NpgsqlConnection Connection()=>new(_config.GetConnectionString("DefaultConnection"));
     private sealed record Candidate(string EventId,string Key,string Waba,string Phone,string Cipher,string Recipient,string Customer,string Business,string? Service,DateTime? Date);
     protected override async Task ExecuteAsync(CancellationToken ct)
@@ -116,6 +122,7 @@ public sealed class WhatsAppDispatchWorker : BackgroundService
     {
         var c=await Load(db,owner,id,"PREPARADO",ct);
         if(c==null){await CancelPrepared(db,owner,id,ct);return;}
+        if(!TestAllowed(owner,c))return;
         var model=WhatsAppTemplateCatalog.Find(c.Key);
         if(model==null)return;
         using var scope=_scopes.CreateScope();
@@ -134,7 +141,7 @@ public sealed class WhatsAppDispatchWorker : BackgroundService
         if(!await reservation.ReserveAsync(owner,c.EventId,model.Category=="MARKETING",ct))return;
         // If anything changed before POST, safely release the debit; no request was made.
         var current=await Load(db,owner,id,"RESERVADO",ct);
-        if(current!=c||!Enabled||Owner!=owner)
+        if(current!=c||!Enabled||Owner!=owner||!TestAllowed(owner,c))
         {await CancelBeforeSend(db,owner,id,c.EventId,ct);return;}
         // Persist uncertainty BEFORE calling Meta to prevent a crash-induced duplicate.
         await using(var mark=new NpgsqlCommand(@"UPDATE whatsapp_fila SET estado='INCERTO',phone_number_id=@phone,motivo='ENVIO_INICIADO',atualizado_em=now()
