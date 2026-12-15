@@ -17,7 +17,7 @@ public sealed class WhatsAppReminderPreparation
  FROM agendamentos a JOIN servicos s ON s.id_servico=a.servico_fk
  JOIN clientes c ON c.id_cliente=a.cliente_fk
  JOIN usuarios u ON u.id_usuario=c.usuario_fk
- JOIN whatsapp_conexoes w ON w.usuario_id=@id AND w.status='CONECTADO' AND w.lembretes
+ JOIN whatsapp_conexoes w ON w.usuario_id=@id AND w.status='CONECTADO'
  JOIN whatsapp_consentimentos consent ON consent.usuario_id=@id AND consent.cliente_usuario_id=c.usuario_fk
  AND consent.categoria='UTILIDADE' AND consent.autorizado
  WHERE s.usuario_fk=@id AND u.tipo_usuario='CLIENTE' AND a.status_agendamento='AGENDADO'
