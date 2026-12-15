@@ -43,7 +43,7 @@ public sealed class WhatsAppCommercialTemplatesController : ControllerBase
         && System.Text.RegularExpressions.Regex.IsMatch(Version,@"^v[0-9]+\.[0-9]+$");
 
     private IEnumerable<Model> Models => WhatsAppTemplateCatalog.All.Where(m=>_marketing||m.Category!="MARKETING");
-    private HttpRequestMessage Request(HttpMethod method,string query="")
+    private HttpRequestMessage CreateMetaRequest(HttpMethod method,string query="")
     {
         var req=new HttpRequestMessage(method,$"https://graph.facebook.com/{Version}/{Setting("WabaId")}/message_templates{query}");
         req.Headers.Authorization=new AuthenticationHeaderValue("Bearer",Setting("AccessToken"));
@@ -52,7 +52,7 @@ public sealed class WhatsAppCommercialTemplatesController : ControllerBase
     private static string? Field(JsonElement element,string key)=>element.TryGetProperty(key,out var v)&&v.ValueKind==JsonValueKind.String?v.GetString():null;
     private async Task<JsonElement?> Find(HttpClient client,Model model,CancellationToken ct)
     {
-        using var req=Request(HttpMethod.Get,"?fields=id,name,language,status,category,components&limit=100&name="+Uri.EscapeDataString(model.Name));
+        using var req=CreateMetaRequest(HttpMethod.Get,"?fields=id,name,language,status,category,components&limit=100&name="+Uri.EscapeDataString(model.Name));
         using var response=await client.SendAsync(req,ct);
         if(!response.IsSuccessStatusCode)throw new MetaFailure((int)response.StatusCode,await Code(response,ct));
         using var json=JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
@@ -105,7 +105,7 @@ public sealed class WhatsAppCommercialTemplatesController : ControllerBase
             using var client=_http.CreateClient();
             var existing=await Find(client,model,ct);
             if(existing.HasValue)return Ok(new {existente=true,modelo=Describe(model,existing)});
-            using var req=Request(HttpMethod.Post);
+            using var req=CreateMetaRequest(HttpMethod.Post);
             req.Content=JsonContent.Create(new {name=model.Name,language="pt_BR",category=model.Category,
                 parameter_format="POSITIONAL",components=new[]{new {type="BODY",text=model.Body,example=new {body_text=new[]{model.Examples}}}}});
             using var response=await client.SendAsync(req,ct);
