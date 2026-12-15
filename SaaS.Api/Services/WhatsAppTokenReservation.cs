@@ -1,0 +1,58 @@
+using Npgsql;
+using SaaS.Domain.Rules;
+
+namespace SaaS.Api.Services;
+
+// Infraestrutura interna para o futuro worker. Não exposta por endpoint.
+public sealed class WhatsAppTokenReservation
+{
+    private readonly IConfiguration _config;
+    private readonly PlanoAcessoService _planos;
+    public WhatsAppTokenReservation(IConfiguration config,PlanoAcessoService planos)
+    { _config=config; _planos=planos; }
+
+    public async Task<bool> ReserveAsync(int ownerId,string eventId,bool marketing,CancellationToken ct)
+    {
+        if(ownerId<=0 || string.IsNullOrWhiteSpace(eventId)||eventId.Length>200)return false;
+        // Bloqueado por padrão, independentemente da configuração do modo de teste.
+        if(!_config.GetValue<bool>("WhatsApp:CommercialSendingEnabled"))return false;
+        await using var db=new NpgsqlConnection(_config.GetConnectionString("DefaultConnection"));
+        await db.OpenAsync(ct);
+        await using var tx=await db.BeginTransactionAsync(ct);
+        // Todas as futuras reservas devem passar pelo mesmo bloqueio do titular.
+        await using(var cmd=new NpgsqlCommand("SELECT pg_advisory_xact_lock(8749,@id)",db,tx))
+        {
+            cmd.Parameters.AddWithValue("id",ownerId);
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+        var plano=await _planos.ConsultarAsync(ownerId);
+        var total=WhatsAppPlano.LimiteMensal(plano.Plano,plano.AcessoAtivo);
+        var teto=WhatsAppPlano.LimiteMarketing(plano.Plano,plano.AcessoAtivo);
+        var mes=WhatsAppPlano.Competencia(DateTimeOffset.UtcNow);
+        // A migration de categoria é obrigatória antes de qualquer reserva.
+        long usados,usadosMarketing;
+        await using(var cmd=new NpgsqlCommand(@"SELECT COALESCE(SUM(tokens),0)::bigint,
+ COALESCE(SUM(tokens) FILTER(WHERE categoria='MARKETING'),0)::bigint
+ FROM whatsapp_consumo_tokens WHERE usuario_id=@id AND competencia=@mes",db,tx))
+        {
+            cmd.Parameters.AddWithValue("id",ownerId);cmd.Parameters.AddWithValue("mes",mes);
+            await using var rd=await cmd.ExecuteReaderAsync(ct);
+            await rd.ReadAsync(ct);usados=rd.GetInt64(0);usadosMarketing=rd.GetInt64(1);
+        }
+        if(!WhatsAppPlano.PodeConsumir(total,teto,usados,usadosMarketing,marketing))return false;
+        await using(var cmd=new NpgsqlCommand(@"INSERT INTO whatsapp_consumo_tokens(usuario_id,competencia,identificador,tokens,categoria)
+ SELECT @id,@mes,@evento,@tokens,@categoria
+ WHERE EXISTS(SELECT 1 FROM whatsapp_conexoes WHERE usuario_id=@id AND status='CONECTADO' AND (NOT @marketing OR promocoes))
+ AND NOT EXISTS(SELECT 1 FROM whatsapp_consumo_tokens WHERE usuario_id=@id AND identificador=@evento)
+ ON CONFLICT DO NOTHING",db,tx))
+        {
+            cmd.Parameters.AddWithValue("id",ownerId);cmd.Parameters.AddWithValue("mes",mes);
+            cmd.Parameters.AddWithValue("evento",eventId);cmd.Parameters.AddWithValue("marketing",marketing);
+            cmd.Parameters.AddWithValue("tokens",marketing?WhatsAppPlano.CustoMarketing:WhatsAppPlano.CustoUtilidade);
+            cmd.Parameters.AddWithValue("categoria",marketing?"MARKETING":"UTILIDADE");
+            if(await cmd.ExecuteNonQueryAsync(ct)!=1)return false;
+        }
+        await tx.CommitAsync(ct);
+        return true;
+    }
+}
