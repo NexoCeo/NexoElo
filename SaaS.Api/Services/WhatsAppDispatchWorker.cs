@@ -145,7 +145,7 @@ public sealed class WhatsAppDispatchWorker : BackgroundService
  WHERE id=@id AND usuario_id=@owner AND estado='INCERTO'",db))
         {
             finish.Parameters.AddWithValue("state",result.State=="ACEITO"?"ACEITO":"INCERTO");
-            finish.Parameters.AddWithValue("wamid",(object?)result.Wamid??DBNull.Value);
+            finish.Parameters.Add("wamid",NpgsqlTypes.NpgsqlDbType.Text).Value=(object?)result.Wamid??DBNull.Value;
             finish.Parameters.AddWithValue("motivo",result.State=="ACEITO"?"ACEITO_META":"RECONCILIACAO_NECESSARIA");
             finish.Parameters.AddWithValue("id",id);finish.Parameters.AddWithValue("owner",owner);
             await finish.ExecuteNonQueryAsync(CancellationToken.None);
