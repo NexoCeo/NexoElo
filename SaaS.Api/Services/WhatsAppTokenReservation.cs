@@ -40,6 +40,18 @@ public sealed class WhatsAppTokenReservation
             await rd.ReadAsync(ct);usados=rd.GetInt64(0);usadosMarketing=rd.GetInt64(1);
         }
         if(!WhatsAppPlano.PodeConsumir(total,teto,usados,usadosMarketing,marketing))return false;
+        // Conservative internal cost ceiling; configured explicitly in BRL before activation.
+        var utilityCost=_config.GetValue<decimal>("WhatsApp:UtilityCostCeilingBrl");
+        var marketingCost=_config.GetValue<decimal>("WhatsApp:MarketingCostCeilingBrl");
+        if(utilityCost<=0 || marketingCost<=0)return false;
+        await using(var budget=new NpgsqlCommand("SELECT limite_mensal_reais FROM whatsapp_conexoes WHERE usuario_id=@id AND status='CONECTADO'",db,tx))
+        {
+            budget.Parameters.AddWithValue("id",ownerId);
+            var value=await budget.ExecuteScalarAsync(ct);
+            if(value is not decimal ceiling)return false;
+            var projected=(usados-marketingUsados)*utilityCost+marketingUsados/WhatsAppPlano.CustoMarketing*marketingCost+(marketing?marketingCost:utilityCost);
+            if(projected>ceiling)return false;
+        }
         await using(var cmd=new NpgsqlCommand(@"INSERT INTO whatsapp_consumo_tokens(usuario_id,competencia,identificador,tokens,categoria)
  SELECT @id,@mes,@evento,@tokens,@categoria
  WHERE EXISTS(SELECT 1 FROM whatsapp_conexoes WHERE usuario_id=@id AND status='CONECTADO' AND (NOT @marketing OR promocoes))
