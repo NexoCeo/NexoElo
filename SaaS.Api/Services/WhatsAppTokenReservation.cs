@@ -49,7 +49,7 @@ public sealed class WhatsAppTokenReservation
             budget.Parameters.AddWithValue("id",ownerId);
             var value=await budget.ExecuteScalarAsync(ct);
             if(value is not decimal ceiling)return false;
-            var projected=(usados-marketingUsados)*utilityCost+marketingUsados/WhatsAppPlano.CustoMarketing*marketingCost+(marketing?marketingCost:utilityCost);
+            var projected=(usados-usadosMarketing)*utilityCost+((decimal)usadosMarketing/WhatsAppPlano.CustoMarketing)*marketingCost+(marketing?marketingCost:utilityCost);
             if(projected>ceiling)return false;
         }
         await using(var cmd=new NpgsqlCommand(@"INSERT INTO whatsapp_consumo_tokens(usuario_id,competencia,identificador,tokens,categoria)
