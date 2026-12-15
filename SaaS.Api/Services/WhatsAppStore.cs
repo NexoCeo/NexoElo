@@ -77,7 +77,7 @@ ON CONFLICT(usuario_id) DO UPDATE SET
         await using var rd=await cmd.ExecuteReaderAsync();
         if (!await rd.ReadAsync()) return new {conectado=false,status="NAO_CONFIGURADO",faturamento="META_DIRETO",confirmacoes=false,lembretes=false,promocoes=false,consumoMes=0,mensagensEnviadas=0,mensagensEntregues=0,mensagensFalhas=0,integracaoDisponivel,tokens,enviosDisponiveis=false};
         return new {conectado=rd.GetString(2)=="CONECTADO",numero=rd.IsDBNull(0)?null:rd.GetString(0),nomeExibicao=rd.IsDBNull(1)?null:rd.GetString(1),status=rd.GetString(2),faturamento="META_DIRETO",
-          confirmacoes=rd.GetBoolean(3),lembretes=rd.GetBoolean(4),promocoes=limiteMarketing>0 && rd.GetBoolean(5),horasAntecedencia=rd.GetInt32(6),limiteMensalReais=rd.GetDecimal(7),
+          confirmacoes=rd.GetString(2)=="CONECTADO" && limite>0,lembretes=rd.GetString(2)=="CONECTADO" && limite>0,promocoes=rd.GetString(2)=="CONECTADO" && limiteMarketing>0,horasAntecedencia=rd.GetInt32(6),limiteMensalReais=rd.GetDecimal(7),
           consumoMes=0,mensagensEnviadas=0,mensagensEntregues=0,mensagensFalhas=0,integracaoDisponivel,tokens,enviosDisponiveis=false};
     }
     public async Task UpdatePreferences(int id,bool confirmations,bool reminders,bool marketing,int hours,decimal limit)
