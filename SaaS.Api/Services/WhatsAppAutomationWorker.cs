@@ -73,7 +73,11 @@ public sealed class WhatsAppAutomationWorker : BackgroundService
                     if(WhatsAppPlano.LimiteMarketing(plano.Plano,plano.AcessoAtivo)>0)
                     {
                         var end=DateTimeOffset.UtcNow;
-                        await new WhatsAppRecoveryPreparation(_config).PrepareAsync(id,end.AddMonths(-3),end,ct);
+                        await using var period=new NpgsqlCommand("SELECT meses_recuperacao FROM whatsapp_conexoes WHERE usuario_id=@id",db);
+                        period.Parameters.AddWithValue("id",id);
+                        var months=await period.ExecuteScalarAsync(ct);
+                        if(months is int m && m is 3 or 6 or 12 or 24)
+                            await new WhatsAppRecoveryPreparation(_config).PrepareAsync(id,end.AddMonths(-m),end,ct);
                     }
                 }
                 catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}

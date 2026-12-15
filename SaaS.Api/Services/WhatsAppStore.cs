@@ -72,13 +72,23 @@ ON CONFLICT(usuario_id) DO UPDATE SET
         var tokens=new {limite,usados,disponiveis=Math.Max(0L,limite-usados),
             marketing=new {limite=limiteMarketing,usados=marketingUsados,disponiveis=Math.Min(Math.Max(0L,limiteMarketing-marketingUsados),Math.Max(0L,limite-usados)),custoPorMensagem=WhatsAppPlano.CustoMarketing},
             custoUtilidade=WhatsAppPlano.CustoUtilidade,competencia=competencia.ToString("yyyy-MM"),renovaEm=competencia.AddMonths(1).ToString("yyyy-MM-dd")};
+        long enviadas=0,entregues=0,falhas=0,pendentes=0;
+        await using(var check=new NpgsqlCommand("SELECT to_regclass('public.whatsapp_fila') IS NOT NULL",db))
+        if(Convert.ToBoolean(await check.ExecuteScalarAsync()))
+        {
+            await using var stats=new NpgsqlCommand(@"SELECT count(*) FILTER(WHERE wamid IS NOT NULL),count(*) FILTER(WHERE estado IN ('ENTREGUE','LIDO')),count(*) FILTER(WHERE estado='FALHOU'),count(*) FILTER(WHERE estado IN ('PREPARADO','RESERVADO','INCERTO')) FROM whatsapp_fila WHERE usuario_id=@id AND criado_em>=date_trunc('month',now() AT TIME ZONE 'America/Sao_Paulo') AT TIME ZONE 'America/Sao_Paulo'",db);
+            stats.Parameters.AddWithValue("id",userId);
+            await using var sr=await stats.ExecuteReaderAsync();await sr.ReadAsync();
+            enviadas=sr.GetInt64(0);entregues=sr.GetInt64(1);falhas=sr.GetInt64(2);pendentes=sr.GetInt64(3);
+        }
+        var estimado=(usados-marketingUsados)*_config.GetValue<decimal>("WhatsApp:UtilityCostCeilingBrl")+(decimal)marketingUsados/WhatsAppPlano.CustoMarketing*_config.GetValue<decimal>("WhatsApp:MarketingCostCeilingBrl");
         await using var cmd=new NpgsqlCommand(@"SELECT numero,nome_exibicao,status,confirmacoes,lembretes,promocoes,horas_antecedencia,limite_mensal_reais FROM whatsapp_conexoes WHERE usuario_id=@id",db);
         cmd.Parameters.AddWithValue("id",userId);
         await using var rd=await cmd.ExecuteReaderAsync();
-        if (!await rd.ReadAsync()) return new {conectado=false,status="NAO_CONFIGURADO",faturamento="META_DIRETO",confirmacoes=false,lembretes=false,promocoes=false,consumoMes=0,mensagensEnviadas=0,mensagensEntregues=0,mensagensFalhas=0,integracaoDisponivel,tokens,enviosDisponiveis=false};
+        if (!await rd.ReadAsync()) return new {conectado=false,status="NAO_CONFIGURADO",faturamento="META_DIRETO",confirmacoes=false,lembretes=false,promocoes=false,consumoMes=estimado,mensagensEnviadas=enviadas,mensagensEntregues=entregues,mensagensFalhas=falhas,mensagensPendentes=pendentes,integracaoDisponivel,tokens,enviosDisponiveis=false};
         return new {conectado=rd.GetString(2)=="CONECTADO",numero=rd.IsDBNull(0)?null:rd.GetString(0),nomeExibicao=rd.IsDBNull(1)?null:rd.GetString(1),status=rd.GetString(2),faturamento="META_DIRETO",
           confirmacoes=rd.GetString(2)=="CONECTADO" && limite>0,lembretes=rd.GetString(2)=="CONECTADO" && limite>0,promocoes=rd.GetString(2)=="CONECTADO" && limiteMarketing>0,horasAntecedencia=rd.GetInt32(6),limiteMensalReais=rd.GetDecimal(7),
-          consumoMes=0,mensagensEnviadas=0,mensagensEntregues=0,mensagensFalhas=0,integracaoDisponivel,tokens,enviosDisponiveis=false};
+          consumoMes=estimado,mensagensEnviadas=enviadas,mensagensEntregues=entregues,mensagensFalhas=falhas,mensagensPendentes=pendentes,integracaoDisponivel,tokens,enviosDisponiveis=false};
     }
     public async Task UpdatePreferences(int id,bool confirmations,bool reminders,bool marketing,int hours,decimal limit)
     {

@@ -77,7 +77,7 @@ public sealed class WhatsAppDispatchWorker : BackgroundService
  AND b.status_agendamento='AGENDADO' AND b.data_agendamento>=@agora)
  AND NOT EXISTS(SELECT 1 FROM agendamentos b JOIN servicos bs ON bs.id_servico=b.servico_fk
  JOIN clientes bc ON bc.id_cliente=b.cliente_fk WHERE bs.usuario_fk=f.usuario_id AND bc.usuario_fk=f.cliente_usuario_id
- AND b.status_agendamento='CONCLUIDO' AND b.data_agendamento>=@agora-interval '7 days')))",db);
+ AND b.status_agendamento='CONCLUIDO' AND b.data_agendamento>=@agora-make_interval(months=>w.meses_recuperacao))))",db);
         cmd.Parameters.AddWithValue("qid",id);cmd.Parameters.AddWithValue("owner",owner);cmd.Parameters.AddWithValue("estado",state);
         cmd.Parameters.AddWithValue("agora",DateTime.SpecifyKind(DateTime.UtcNow,DateTimeKind.Unspecified));
         await using var rd=await cmd.ExecuteReaderAsync(ct);
@@ -135,7 +135,12 @@ public sealed class WhatsAppDispatchWorker : BackgroundService
         var sender=new WhatsAppTemplateDispatch(_http,_config);
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(20));
-        if(!await sender.ApprovedAsync(c.Waba,c.Phone,token,model,timeout.Token))return;
+        if(!await sender.ApprovedAsync(c.Waba,c.Phone,token,model,timeout.Token))
+        {
+            await using var pending=new NpgsqlCommand("UPDATE whatsapp_fila SET motivo='AGUARDANDO_MODELO_APROVADO',agendado_para=now()+interval '15 minutes',atualizado_em=now() WHERE id=@id AND usuario_id=@owner AND estado='PREPARADO'",db);
+            pending.Parameters.AddWithValue("id",id);pending.Parameters.AddWithValue("owner",owner);await pending.ExecuteNonQueryAsync(ct);
+            return;
+        }
         if(!Enabled||Owner!=owner)return;
         var reservation=new WhatsAppTokenReservation(_config,plans);
         if(!await reservation.ReserveAsync(owner,c.EventId,model.Category=="MARKETING",ct))return;
