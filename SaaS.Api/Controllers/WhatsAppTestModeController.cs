@@ -52,6 +52,60 @@ public sealed class WhatsAppTestModeController : ControllerBase
             wabaId = Setting("WabaId"), destinatario = Setting("Recipient") });
     }
 
+    [HttpPost("vincular")]
+    public async Task<IActionResult> Link([FromServices] WhatsAppStore store,[FromServices] PlanoAcessoService planos)
+    {
+        if(!Allowed() || !User.TryGetUsuarioId(out var owner))return NotFound();
+        if(!Ready() || _config.GetValue<bool>("WhatsApp:CommercialSendingEnabled"))
+            return Conflict(new {erro="Configure o ambiente de teste e mantenha os disparos comerciais desabilitados."});
+        var plano=await planos.ConsultarAsync(owner);
+        if(SaaS.Domain.Rules.WhatsAppPlano.LimiteMensal(plano.Plano,plano.AcessoAtivo)==0)return Forbid();
+        using var timeout=CancellationTokenSource.CreateLinkedTokenSource(HttpContext.RequestAborted);
+        timeout.CancelAfter(TimeSpan.FromSeconds(20));
+        var ct=timeout.Token;
+        using var client=_http.CreateClient();
+        try
+        {
+            using var req=RequestTo(HttpMethod.Get,$"{Setting("WabaId")}/phone_numbers?fields=id,display_phone_number,verified_name&limit=100");
+            using var response=await client.SendAsync(req,ct);
+            if(!response.IsSuccessStatusCode)return await MetaError(response,"validar_numero",ct);
+            using var json=JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+            if(!json.RootElement.TryGetProperty("data",out var list)||list.ValueKind!=JsonValueKind.Array)return StatusCode(502);
+            foreach(var n in list.EnumerateArray())
+            {
+                if(!n.TryGetProperty("id",out var id)||id.GetString()!=Setting("PhoneNumberId"))continue;
+                var number=n.TryGetProperty("display_phone_number",out var dn)?dn.GetString():null;
+                var name=n.TryGetProperty("verified_name",out var vn)?vn.GetString():null;
+                using var subscribe=RequestTo(HttpMethod.Post,$"{Setting("WabaId")}/subscribed_apps");
+                using var sub=await client.SendAsync(subscribe,ct);
+                if(!sub.IsSuccessStatusCode)return await MetaError(sub,"webhooks",ct);
+                using var confirmation=JsonDocument.Parse(await sub.Content.ReadAsStringAsync(ct));
+                if(!confirmation.RootElement.TryGetProperty("success",out var ok)||ok.ValueKind!=JsonValueKind.True)return StatusCode(502,new {erro="A Meta não confirmou a inscrição do webhook."});
+                // Do not replace another connection or move the test number between tenants.
+                await using var db=new Npgsql.NpgsqlConnection(_config.GetConnectionString("DefaultConnection"));
+                await db.OpenAsync(ct);
+                await using var tx=await db.BeginTransactionAsync(ct);
+                await using var cmd=new Npgsql.NpgsqlCommand(@"
+ INSERT INTO whatsapp_conexoes(usuario_id,waba_id,phone_number_id,token_cifrado,numero,nome_exibicao,status)
+ VALUES(@id,@waba,@phone,@token,@number,@name,'CONECTADO')
+ ON CONFLICT DO NOTHING",db,tx);
+                cmd.Parameters.AddWithValue("id",owner);
+                cmd.Parameters.AddWithValue("waba",Setting("WabaId")!);
+                cmd.Parameters.AddWithValue("phone",Setting("PhoneNumberId")!);
+                cmd.Parameters.AddWithValue("token",store.EncryptForTestConnection(Setting("AccessToken")!));
+                cmd.Parameters.Add("number",NpgsqlTypes.NpgsqlDbType.Text).Value=(object?)number??DBNull.Value;
+                cmd.Parameters.Add("name",NpgsqlTypes.NpgsqlDbType.Text).Value=(object?)name??DBNull.Value;
+                if(await cmd.ExecuteNonQueryAsync(ct)!=1)return Conflict(new {erro="Já existe uma conexão para este estabelecimento ou número. Não foi substituída."});
+                await tx.CommitAsync(ct);
+                return Ok(new {conectado=true,homologacao=true,enviosDisponiveis=false,numero=number});
+            }
+            return Conflict(new {erro="Número não pertence à conta de teste configurada."});
+        }
+        catch(OperationCanceledException) when(!HttpContext.RequestAborted.IsCancellationRequested){return StatusCode(504,new {erro="Tempo limite na validação."});}
+        catch(HttpRequestException){return StatusCode(502,new {erro="Falha de comunicação com a Meta."});}
+        catch(JsonException){return StatusCode(502,new {erro="Resposta inesperada da Meta."});}
+    }
+
     [HttpPost("enviar")]
     public async Task<IActionResult> Send([FromBody] WhatsAppTestMessage input)
     {
