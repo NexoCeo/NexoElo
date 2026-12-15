@@ -93,6 +93,7 @@ builder.Services.AddSingleton<AsaasRepasses>();
 builder.Services.AddScoped<WhatsAppStore>();
 builder.Services.AddHostedService<ExpiracaoAgendamentosService>();
 builder.Services.AddHostedService<StripeEstornosWorker>();
+builder.Services.AddHostedService<WhatsAppAutomationWorker>();
 builder.Services.AddHttpClient();
 builder.Services.AddHttpClient("ZohoMail")
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
