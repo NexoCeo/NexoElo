@@ -100,4 +100,22 @@ ON CONFLICT(usuario_id) DO UPDATE SET
         cmd.Parameters.AddWithValue("wamid",(object?)wamid??DBNull.Value);cmd.Parameters.AddWithValue("type",type);cmd.Parameters.AddWithValue("state",(object?)state??DBNull.Value);
         await cmd.ExecuteNonQueryAsync();
     }
+
+    // Status reconciliation is independent of webhook arrival order.
+    public async Task ReconcileQueueAsync(string? phone,string? wamid)
+    {
+        if(string.IsNullOrWhiteSpace(phone)||string.IsNullOrWhiteSpace(wamid))return;
+        await using var db=Connection();await db.OpenAsync();
+        await using(var exists=new NpgsqlCommand("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='whatsapp_fila' AND column_name='phone_number_id')",db))
+            if(!Convert.ToBoolean(await exists.ExecuteScalarAsync()))return;
+        await using var cmd=new NpgsqlCommand(@"
+ UPDATE whatsapp_fila f SET estado=CASE
+ WHEN EXISTS(SELECT 1 FROM whatsapp_eventos e WHERE e.phone_number_id=f.phone_number_id AND e.wamid=f.wamid AND e.tipo='status' AND e.estado='read') THEN 'LIDO'
+ WHEN EXISTS(SELECT 1 FROM whatsapp_eventos e WHERE e.phone_number_id=f.phone_number_id AND e.wamid=f.wamid AND e.tipo='status' AND e.estado='delivered') THEN 'ENTREGUE'
+ WHEN EXISTS(SELECT 1 FROM whatsapp_eventos e WHERE e.phone_number_id=f.phone_number_id AND e.wamid=f.wamid AND e.tipo='status' AND e.estado='failed') THEN 'FALHOU'
+ ELSE f.estado END,atualizado_em=now()
+ WHERE f.phone_number_id=@phone AND f.wamid=@wamid AND f.estado IN ('ACEITO','ENTREGUE','LIDO','FALHOU','INCERTO')",db);
+        cmd.Parameters.AddWithValue("phone",phone);cmd.Parameters.AddWithValue("wamid",wamid);
+        await cmd.ExecuteNonQueryAsync();
+    }
 }
