@@ -25,12 +25,12 @@ public sealed class WhatsappBusinessController : ControllerBase
     public WhatsappBusinessController(PlanoAcessoService planos,WhatsAppStore store,IConfiguration config,IHttpClientFactory http,ILogger<WhatsappBusinessController> logger)
     { _planos=planos;_store=store;_config=config;_http=http;_logger=logger; }
 
-    private async Task<(int Id,int Limite)?> AcessoWhatsApp()
+    private async Task<(int Id,int Limite,int LimiteMarketing)?> AcessoWhatsApp()
     {
         if(!User.TryGetUsuarioId(out var id) || !(User.IsInRole("EMPRESA") || User.IsInRole("AUTONOMO")))return null;
         var access=await _planos.ConsultarAsync(id);
         var limite=WhatsAppPlano.LimiteMensal(access.Plano,access.AcessoAtivo);
-        return limite>0?(id,limite):null;
+        return limite>0?(id,limite,WhatsAppPlano.LimiteMarketing(access.Plano,access.AcessoAtivo)):null;
     }
     private async Task<int?> Owner()=>(await AcessoWhatsApp())?.Id;
     private IActionResult Denied()=>StatusCode(403,new {erro="WhatsApp Business disponível nos planos Intermediário e Premium ativos."});
@@ -39,7 +39,7 @@ public sealed class WhatsappBusinessController : ControllerBase
     public async Task<IActionResult> Status()
     {
         var acesso=await AcessoWhatsApp(); if(acesso is null)return Denied();
-        return Ok(await _store.Status(acesso.Value.Id,acesso.Value.Limite,Ready()));
+        return Ok(await _store.Status(acesso.Value.Id,acesso.Value.Limite,acesso.Value.LimiteMarketing,Ready()));
     }
 
     private bool Ready()=>!string.IsNullOrWhiteSpace(_config["WhatsApp:AppId"])
@@ -188,10 +188,12 @@ public sealed class WhatsappBusinessController : ControllerBase
     [HttpPut("preferencias")]
     public async Task<IActionResult> Preferences([FromBody] PreferenciasWhatsApp pref)
     {
-        var id=await Owner();if(id is null)return Denied();
+        var acesso=await AcessoWhatsApp();if(acesso is null)return Denied();
+        if(pref.Promocoes && acesso.Value.LimiteMarketing==0)return StatusCode(403,new {erro="Campanhas promocionais exclusivas do plano Premium.",codigo="WHATSAPP_MARKETING_PLANO"});
+        var id=acesso.Value.Id;
         if(pref.HorasAntecedencia is <1 or >168 || pref.LimiteMensalReais is <0 or >100000)
             return BadRequest(new {erro="Configuracoes fora dos limites permitidos."});
-        try {await _store.UpdatePreferences(id.Value,pref.Confirmacoes,pref.Lembretes,pref.Promocoes,pref.HorasAntecedencia,pref.LimiteMensalReais);}
+        try {await _store.UpdatePreferences(id,pref.Confirmacoes,pref.Lembretes,pref.Promocoes,pref.HorasAntecedencia,pref.LimiteMensalReais);}
         catch(KeyNotFoundException){return NotFound(new {erro="Conexao nao encontrada."});}
         return NoContent();
     }
