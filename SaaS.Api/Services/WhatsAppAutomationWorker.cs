@@ -39,7 +39,7 @@ public sealed class WhatsAppAutomationWorker : BackgroundService
         try
         {
             var ids=new List<int>();
-            await using(var cmd=new NpgsqlCommand("SELECT usuario_id FROM whatsapp_conexoes WHERE status='CONECTADO' AND (lembretes OR promocoes) ORDER BY usuario_id",db))
+            await using(var cmd=new NpgsqlCommand("SELECT usuario_id FROM whatsapp_conexoes WHERE status='CONECTADO' ORDER BY usuario_id",db))
             await using(var rd=await cmd.ExecuteReaderAsync(ct))
                 while(await rd.ReadAsync(ct))ids.Add(rd.GetInt32(0));
             var now=DateTime.SpecifyKind(DateTime.UtcNow,DateTimeKind.Unspecified);
@@ -50,7 +50,7 @@ public sealed class WhatsAppAutomationWorker : BackgroundService
  SELECT 1 FROM agendamentos a JOIN servicos s ON s.id_servico=a.servico_fk
  JOIN clientes c ON c.id_cliente=a.cliente_fk
  JOIN usuarios u ON u.id_usuario=c.usuario_fk
- JOIN whatsapp_conexoes w ON w.usuario_id=f.usuario_id AND w.status='CONECTADO' AND w.lembretes
+ JOIN whatsapp_conexoes w ON w.usuario_id=f.usuario_id AND w.status='CONECTADO'
  JOIN whatsapp_consentimentos k ON k.usuario_id=f.usuario_id AND k.cliente_usuario_id=f.cliente_usuario_id AND k.categoria='UTILIDADE' AND k.autorizado
  WHERE a.id_agendamento=f.agendamento_id AND s.usuario_fk=f.usuario_id AND c.usuario_fk=f.cliente_usuario_id
  AND a.status_agendamento='AGENDADO' AND a.data_agendamento>@agora
