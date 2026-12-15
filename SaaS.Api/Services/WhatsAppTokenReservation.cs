@@ -52,6 +52,16 @@ public sealed class WhatsAppTokenReservation
             cmd.Parameters.AddWithValue("categoria",marketing?"MARKETING":"UTILIDADE");
             if(await cmd.ExecuteNonQueryAsync(ct)!=1)return false;
         }
+        // A reserva só existe se a fila for atualizada na mesma transação.
+        await using(var cmd=new NpgsqlCommand(@"UPDATE whatsapp_fila SET estado='RESERVADO',atualizado_em=now()
+ WHERE usuario_id=@id AND identificador=@evento AND estado='PREPARADO'
+ AND tokens=@tokens AND (evento='RECUPERACAO')=@marketing",db,tx))
+        {
+            cmd.Parameters.AddWithValue("id",ownerId);cmd.Parameters.AddWithValue("evento",eventId);
+            cmd.Parameters.AddWithValue("tokens",marketing?WhatsAppPlano.CustoMarketing:WhatsAppPlano.CustoUtilidade);
+            cmd.Parameters.AddWithValue("marketing",marketing);
+            if(await cmd.ExecuteNonQueryAsync(ct)!=1)return false;
+        }
         await tx.CommitAsync(ct);
         return true;
     }
