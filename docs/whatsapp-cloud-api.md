@@ -1,6 +1,22 @@
 # WhatsApp Cloud API — implementação incremental
 
-## Estado atual
+## Estado atual — liberação individual de modelos
+
+Esta seção substitui as instruções históricas de bloqueio de envios abaixo. O worker de despacho verifica o modelo de cada evento na WABA vinculada ao titular, sem exigir aprovação dos cinco modelos. Modelos pendentes, rejeitados ou divergentes permanecem em PREPARADO, sem débito, e são consultados novamente após 15 minutos. Os demais podem seguir. O novo corpo da confirmação mantém cinco parâmetros posicionais e deve ser cadastrado exatamente como no WhatsAppTemplateCatalog.
+
+### Ativação no Render
+
+Depois de aplicar as migrations existentes (conexão, tokens, categoria, fila/consentimento, dispatch, eventos, automações por plano e período de recuperação), validar faturamento e testar a WABA/número real com webhook e consentimento:
+- `WhatsApp__Enabled=true`
+- `WhatsApp__AutomationPreparationEnabled=true`
+- `WhatsApp__CommercialSendingEnabled=true` (chave administrativa de envio; desativada por padrão)
+- `WhatsApp__TestMode__Enabled=false` para enviar a clientes consentidos, ou true para manter o único destinatário de homologação.
+- `WhatsApp__DispatchAllowedUserId`: ID positivo do titular autorizado no rollout. Para liberar todos explicitamente, definir o ID como 0 e `WhatsApp__DispatchAllTenants=true`, somente após homologação. Um ID positivo tem prioridade.
+- `WhatsApp__UtilityCostCeilingBrl` e `WhatsApp__MarketingCostCeilingBrl`: valores positivos revisados de acordo com os custos da Meta; o teto monetário por estabelecimento e os tokens continuam obrigatórios.
+
+Não há alteração automática de variáveis do Render por este commit. A aprovação dos modelos não garante entrega: verificar a conta/número, billing e webhooks. O envio comercial utiliza as credenciais cifradas de cada conexão, não o token global de testes. Verificar a fila existente antes de ligar o envio, pois itens ainda elegíveis poderão ser processados. A aceitação pela Meta não equivale a entrega. Resultados incertos não são reenviados automaticamente.
+
+## Histórico da implementação (instruções antigas)
 
 Foi implementado o Embedded Signup no backend, troca server-side do código Meta, verificação de que o número pertence à WABA autorizada, armazenamento cifrado de credenciais por estabelecimento, atualização de preferências e recebimento de webhooks assinados com persistência idempotente. **Envios automáticos e campanhas continuam desligados**; a conexão e as configurações não significam que mensagens possam ser disparadas.
 

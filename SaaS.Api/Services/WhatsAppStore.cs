@@ -88,7 +88,7 @@ ON CONFLICT(usuario_id) DO UPDATE SET
         if (!await rd.ReadAsync()) return new {conectado=false,status="NAO_CONFIGURADO",faturamento="META_DIRETO",confirmacoes=false,lembretes=false,promocoes=false,consumoMes=estimado,mensagensEnviadas=enviadas,mensagensEntregues=entregues,mensagensFalhas=falhas,mensagensPendentes=pendentes,integracaoDisponivel,tokens,enviosDisponiveis=false};
         return new {conectado=rd.GetString(2)=="CONECTADO",numero=rd.IsDBNull(0)?null:rd.GetString(0),nomeExibicao=rd.IsDBNull(1)?null:rd.GetString(1),status=rd.GetString(2),faturamento="META_DIRETO",
           confirmacoes=rd.GetString(2)=="CONECTADO" && limite>0,lembretes=rd.GetString(2)=="CONECTADO" && limite>0,promocoes=rd.GetString(2)=="CONECTADO" && limiteMarketing>0,horasAntecedencia=rd.GetInt32(6),limiteMensalReais=rd.GetDecimal(7),
-          consumoMes=estimado,mensagensEnviadas=enviadas,mensagensEntregues=entregues,mensagensFalhas=falhas,mensagensPendentes=pendentes,integracaoDisponivel,tokens,enviosDisponiveis=false};
+          consumoMes=estimado,mensagensEnviadas=enviadas,mensagensEntregues=entregues,mensagensFalhas=falhas,mensagensPendentes=pendentes,integracaoDisponivel,tokens,enviosDisponiveis=rd.GetString(2)=="CONECTADO" && limite>0 && rd.GetDecimal(7)>0 && WhatsAppDispatchPolicy.CommercialAvailable(_config,userId)};
     }
     public async Task UpdatePreferences(int id,bool confirmations,bool reminders,bool marketing,int hours,decimal limit)
     {

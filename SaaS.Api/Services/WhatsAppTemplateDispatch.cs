@@ -57,10 +57,15 @@ public sealed class WhatsAppTemplateDispatch
         if(!response.IsSuccessStatusCode)return false;
         using var json=JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
         if(!json.RootElement.TryGetProperty("data",out var data))return false;
-        return data.EnumerateArray().Any(m=>Field(m,"name")==model.Name && Field(m,"language")=="pt_BR" &&
+        return IsApproved(data,model);
+    }
+    public static bool IsApproved(JsonElement data,WhatsAppTemplateCatalog.Model model)
+    {
+        return data.ValueKind==JsonValueKind.Array && data.EnumerateArray().Any(m=>m.ValueKind==JsonValueKind.Object &&
+            Field(m,"name")==model.Name && Field(m,"language")=="pt_BR" &&
             Field(m,"status")=="APPROVED" && Field(m,"category")==model.Category &&
-            m.TryGetProperty("components",out var components)&&components.GetArrayLength()==1 &&
-            components.EnumerateArray().Any(c=>Field(c,"type")=="BODY"&&Field(c,"text")==model.Body));
+            m.TryGetProperty("components",out var components)&&components.ValueKind==JsonValueKind.Array&&components.GetArrayLength()==1 &&
+            components.EnumerateArray().Any(c=>c.ValueKind==JsonValueKind.Object&&Field(c,"type")=="BODY"&&Field(c,"text")==model.Body));
     }
     public async Task<Result> SendAsync(string phone,string token,string recipient,WhatsAppTemplateCatalog.Model model,string[] parameters,CancellationToken ct)
     {

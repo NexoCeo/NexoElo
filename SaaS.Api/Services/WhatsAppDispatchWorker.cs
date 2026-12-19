@@ -12,15 +12,9 @@ public sealed class WhatsAppDispatchWorker : BackgroundService
     private readonly ILogger<WhatsAppDispatchWorker> _logger;
     public WhatsAppDispatchWorker(IConfiguration config,IServiceScopeFactory scopes,IHttpClientFactory http,ILogger<WhatsAppDispatchWorker> logger)
     {_config=config;_scopes=scopes;_http=http;_logger=logger;}
-    private bool Enabled=>_config.GetValue<bool>("WhatsApp:Enabled") && _config.GetValue<bool>("WhatsApp:CommercialSendingEnabled");
-    // Roll out one explicitly approved tenant at a time, after billing verification.
-    private int Owner=>_config.GetValue<int>("WhatsApp:DispatchAllowedUserId");
-    // Current rollout is homologation only: fail closed if any test asset differs.
-    private bool TestAllowed(int owner,Candidate c)=>_config.GetValue<bool>("WhatsApp:TestMode:Enabled")
-        && owner==_config.GetValue<int>("WhatsApp:TestMode:AllowedUserId")
-        && c.Recipient==WhatsAppTemplateDispatch.NormalizePhone(_config["WhatsApp:TestMode:Recipient"])
-        && c.Phone==_config["WhatsApp:TestMode:PhoneNumberId"]
-        && c.Waba==_config["WhatsApp:TestMode:WabaId"];
+    private bool Enabled=>WhatsAppDispatchPolicy.Enabled(_config);
+    private bool Allowed(int owner)=>WhatsAppDispatchPolicy.OwnerAllowed(_config,owner);
+    private bool RecipientAllowed(int owner,Candidate c)=>WhatsAppDispatchPolicy.RecipientAllowed(_config,owner,c.Waba,c.Phone,c.Recipient);
     private NpgsqlConnection Connection()=>new(_config.GetConnectionString("DefaultConnection"));
     private sealed record Candidate(string EventId,string Key,string Waba,string Phone,string Cipher,string Recipient,string Customer,string Business,string? Service,DateTime? Date);
     protected override async Task ExecuteAsync(CancellationToken ct)
@@ -28,8 +22,8 @@ public sealed class WhatsAppDispatchWorker : BackgroundService
         using var timer=new PeriodicTimer(TimeSpan.FromMinutes(1));
         try {
             do {
-                if(!Enabled||Owner<=0)continue;
-                try {await Cycle(ct);}
+                if(!Enabled)continue;
+                try {await DispatchOwners(ct);}
                 catch(OperationCanceledException) when(ct.IsCancellationRequested){break;}
                 catch(Exception ex){_logger.LogWarning("WhatsApp dispatch cycle: {Type}",ex.GetType().Name);}
             } while(await timer.WaitForNextTickAsync(ct));
@@ -87,9 +81,38 @@ public sealed class WhatsAppDispatchWorker : BackgroundService
         return new Candidate(rd.GetString(0),rd.GetString(1),rd.GetString(2),rd.GetString(3),rd.GetString(4),
             recipient,rd.GetString(6),rd.GetString(7),rd.IsDBNull(8)?null:rd.GetString(8),rd.IsDBNull(9)?null:rd.GetDateTime(9));
     }
-    private async Task Cycle(CancellationToken ct)
+    private async Task DispatchOwners(CancellationToken ct)
     {
-        var owner=Owner;
+        var configured=_config.GetValue<int>("WhatsApp:DispatchAllowedUserId");
+        if(configured>0)
+        {
+            if(Allowed(configured))await Cycle(configured,ct);
+            return;
+        }
+        if(configured!=0||WhatsAppDispatchPolicy.TestMode(_config)||!_config.GetValue<bool>("WhatsApp:DispatchAllTenants"))return;
+        var owners=new List<int>();
+        await using(var db=Connection())
+        {
+            await db.OpenAsync(ct);
+            await using var cmd=new NpgsqlCommand(@"SELECT DISTINCT f.usuario_id FROM whatsapp_fila f
+ JOIN whatsapp_conexoes w ON w.usuario_id=f.usuario_id AND w.status='CONECTADO'
+ WHERE f.estado='PREPARADO' AND f.agendado_para<=now()
+ ORDER BY f.usuario_id",db);
+            await using var rd=await cmd.ExecuteReaderAsync(ct);
+            while(await rd.ReadAsync(ct))owners.Add(rd.GetInt32(0));
+        }
+        foreach(var owner in owners)
+        {
+            ct.ThrowIfCancellationRequested();
+            if(!Allowed(owner))continue;
+            try{await Cycle(owner,ct);}
+            catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}
+            catch(Exception ex){_logger.LogWarning("WhatsApp owner dispatch cycle: {Type}",ex.GetType().Name);}
+        }
+    }
+
+    private async Task Cycle(int owner,CancellationToken ct)
+    {
         await using var db=Connection();await db.OpenAsync(ct);
         await using(var gate=new NpgsqlCommand("SELECT pg_try_advisory_lock(8751,@owner)",db))
         {gate.Parameters.AddWithValue("owner",owner);if(!Convert.ToBoolean(await gate.ExecuteScalarAsync(ct)))return;}
@@ -108,7 +131,7 @@ public sealed class WhatsAppDispatchWorker : BackgroundService
             }
             foreach(var id in ids)
             {
-                if(!Enabled||Owner!=owner)break;
+                if(!Allowed(owner))break;
                 try{await Process(db,owner,id,ct);}
                 catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}
                 catch(Exception ex){_logger.LogWarning("WhatsApp queue item failed: {Type}",ex.GetType().Name);}
@@ -122,31 +145,40 @@ public sealed class WhatsAppDispatchWorker : BackgroundService
     {
         var c=await Load(db,owner,id,"PREPARADO",ct);
         if(c==null){await CancelPrepared(db,owner,id,ct);return;}
-        if(!TestAllowed(owner,c))return;
+        if(!RecipientAllowed(owner,c)){await Defer(db,owner,id,"DESTINATARIO_FORA_DO_MODO_AUTORIZADO",ct);return;}
         var model=WhatsAppTemplateCatalog.Find(c.Key);
         if(model==null)return;
         using var scope=_scopes.CreateScope();
         var plans=scope.ServiceProvider.GetRequiredService<PlanoAcessoService>();
         var plan=await plans.ConsultarAsync(owner);
         if(WhatsAppPlano.LimiteMensal(plan.Plano,plan.AcessoAtivo)==0 ||
-           (model.Category=="MARKETING"&&WhatsAppPlano.LimiteMarketing(plan.Plano,plan.AcessoAtivo)==0))return;
+           (model.Category=="MARKETING"&&WhatsAppPlano.LimiteMarketing(plan.Plano,plan.AcessoAtivo)==0))
+        {await Defer(db,owner,id,"PLANO_SEM_ACESSO",ct);return;}
         var parameters=WhatsAppTemplateDispatch.Parameters(c.Key,c.Customer,c.Business,c.Service,c.Date);
         var token=scope.ServiceProvider.GetRequiredService<WhatsAppStore>().DecryptToken(c.Cipher);
         var sender=new WhatsAppTemplateDispatch(_http,_config);
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(20));
-        if(!await sender.ApprovedAsync(c.Waba,c.Phone,token,model,timeout.Token))
+        bool approved;
+        try{approved=await sender.ApprovedAsync(c.Waba,c.Phone,token,model,timeout.Token);}
+        catch(OperationCanceledException) when(!ct.IsCancellationRequested)
+        {await Defer(db,owner,id,"CONSULTA_META_INDISPONIVEL",ct);return;}
+        catch(HttpRequestException)
+        {await Defer(db,owner,id,"CONSULTA_META_INDISPONIVEL",ct);return;}
+        catch(System.Text.Json.JsonException)
+        {await Defer(db,owner,id,"CONSULTA_META_INDISPONIVEL",ct);return;}
+        if(!approved)
         {
-            await using var pending=new NpgsqlCommand("UPDATE whatsapp_fila SET motivo='AGUARDANDO_MODELO_APROVADO',agendado_para=now()+interval '15 minutes',atualizado_em=now() WHERE id=@id AND usuario_id=@owner AND estado='PREPARADO'",db);
-            pending.Parameters.AddWithValue("id",id);pending.Parameters.AddWithValue("owner",owner);await pending.ExecuteNonQueryAsync(ct);
+            await Defer(db,owner,id,"AGUARDANDO_MODELO_APROVADO",ct);
             return;
         }
-        if(!Enabled||Owner!=owner)return;
+        if(!Allowed(owner))return;
         var reservation=new WhatsAppTokenReservation(_config,plans);
-        if(!await reservation.ReserveAsync(owner,c.EventId,model.Category=="MARKETING",ct))return;
+        if(!await reservation.ReserveAsync(owner,c.EventId,model.Category=="MARKETING",ct))
+        {await Defer(db,owner,id,"RESERVA_INDISPONIVEL",ct);return;}
         // If anything changed before POST, safely release the debit; no request was made.
         var current=await Load(db,owner,id,"RESERVADO",ct);
-        if(current!=c||!Enabled||Owner!=owner||!TestAllowed(owner,c))
+        if(current!=c||!Allowed(owner)||!RecipientAllowed(owner,c))
         {await CancelBeforeSend(db,owner,id,c.EventId,ct);return;}
         // Persist uncertainty BEFORE calling Meta to prevent a crash-induced duplicate.
         await using(var mark=new NpgsqlCommand(@"UPDATE whatsapp_fila SET estado='INCERTO',phone_number_id=@phone,motivo='ENVIO_INICIADO',atualizado_em=now()
@@ -168,6 +200,13 @@ public sealed class WhatsAppDispatchWorker : BackgroundService
             await finish.ExecuteNonQueryAsync(CancellationToken.None);
         }
         if(result.Wamid!=null)await scope.ServiceProvider.GetRequiredService<WhatsAppStore>().ReconcileQueueAsync(c.Phone,result.Wamid);
+    }
+    private static async Task Defer(NpgsqlConnection db,int owner,long id,string reason,CancellationToken ct)
+    {
+        await using var cmd=new NpgsqlCommand(@"UPDATE whatsapp_fila SET motivo=@reason,agendado_para=now()+interval '15 minutes',atualizado_em=now()
+ WHERE id=@id AND usuario_id=@owner AND estado='PREPARADO'",db);
+        cmd.Parameters.AddWithValue("reason",reason);cmd.Parameters.AddWithValue("id",id);cmd.Parameters.AddWithValue("owner",owner);
+        await cmd.ExecuteNonQueryAsync(ct);
     }
     private static async Task CancelPrepared(NpgsqlConnection db,int owner,long id,CancellationToken ct)
     {

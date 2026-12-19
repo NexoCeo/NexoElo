@@ -24,12 +24,14 @@ public sealed class WhatsAppCommercialTemplatesController : ControllerBase
     private readonly WhatsAppStore _store;
     private string? _waba,_token;
     private bool _marketing;
+    private int _owner;
     private string? Setting(string key)=>key=="WabaId"?_waba:key=="AccessToken"?_token:null;
     private async Task<bool> LoadAsync()
     {
         if(!_config.GetValue<bool>("WhatsApp:Enabled")||!User.TryGetUsuarioId(out var id))return false;
         var plan=await _plans.ConsultarAsync(id);
         if(WhatsAppPlano.LimiteMensal(plan.Plano,plan.AcessoAtivo)==0)return false;
+        _owner=id;
         _marketing=WhatsAppPlano.LimiteMarketing(plan.Plano,plan.AcessoAtivo)>0;
         await using var db=new Npgsql.NpgsqlConnection(_config.GetConnectionString("DefaultConnection"));await db.OpenAsync();
         await using var cmd=new Npgsql.NpgsqlCommand("SELECT waba_id,token_cifrado FROM whatsapp_conexoes WHERE usuario_id=@id AND status='CONECTADO'",db);
@@ -62,7 +64,7 @@ public sealed class WhatsAppCommercialTemplatesController : ControllerBase
         if(json.RootElement.TryGetProperty("paging",out var paging)&&Field(paging,"next")!=null)throw new JsonException("Incomplete template lookup");
         return null;
     }
-    private static object Describe(Model m,JsonElement? remote)
+    private object Describe(Model m,JsonElement? remote)
     {
         var category=remote.HasValue?Field(remote.Value,"category"):null;
         var status=remote.HasValue?Field(remote.Value,"status"):null;
@@ -72,7 +74,8 @@ public sealed class WhatsAppCommercialTemplatesController : ControllerBase
         return new { chave=m.Key,nome=m.Name,titulo=m.Title,categoria=m.Category,idioma="pt_BR",texto=m.Body,
             exemplos=m.Examples,tokens=m.Category=="MARKETING"?WhatsAppPlano.CustoMarketing:WhatsAppPlano.CustoUtilidade,
             status=status??"NAO_CRIADO",categoriaMeta=category,compativel=matches && category==m.Category,
-            aprovado=status=="APPROVED"&&matches&&category==m.Category, idMeta=remote.HasValue?Field(remote.Value,"id"):null };
+            aprovado=status=="APPROVED"&&matches&&category==m.Category,
+            envioDisponivel=status=="APPROVED"&&matches&&category==m.Category&&WhatsAppDispatchPolicy.CommercialAvailable(_config,_owner), idMeta=remote.HasValue?Field(remote.Value,"id"):null };
     }
     [HttpGet]
     public async Task<IActionResult> List()
@@ -84,7 +87,7 @@ public sealed class WhatsAppCommercialTemplatesController : ControllerBase
         using var client=_http.CreateClient();
         try {
             var result=await Task.WhenAll(Models.Select(async m=>Describe(m,await Find(client,m,timeout.Token))));
-            return Ok(new {modelos=result,enviosDisponiveis=false});
+            return Ok(new {modelos=result,enviosDisponiveis=WhatsAppDispatchPolicy.CommercialAvailable(_config,_owner)});
         } catch(MetaFailure e){return StatusCode(502,new {erro="A Meta recusou a consulta de modelos.",metaCodigo=e.Code});}
         catch(OperationCanceledException) when(!HttpContext.RequestAborted.IsCancellationRequested){return StatusCode(504,new {erro="Tempo limite na Meta."});}
         catch(HttpRequestException){return StatusCode(502,new {erro="Falha de comunicação com a Meta."});}
