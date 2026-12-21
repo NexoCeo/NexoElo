@@ -44,12 +44,13 @@ public sealed class WhatsAppStore
         if (string.IsNullOrWhiteSpace(token)) throw new ArgumentException("Token vazio.");
         await using var db = Connection(); await db.OpenAsync();
         await using var cmd = new NpgsqlCommand(@"
-INSERT INTO whatsapp_conexoes(usuario_id,waba_id,phone_number_id,token_cifrado,numero,nome_exibicao,status)
-VALUES(@user,@waba,@phone,@token,@numero,@nome,'CONECTADO')
+INSERT INTO whatsapp_conexoes(usuario_id,waba_id,phone_number_id,token_cifrado,numero,nome_exibicao,status,horas_antecedencia)
+VALUES(@user,@waba,@phone,@token,@numero,@nome,'CONECTADO',@lead)
 ON CONFLICT(usuario_id) DO UPDATE SET
  waba_id=excluded.waba_id,phone_number_id=excluded.phone_number_id,
  token_cifrado=excluded.token_cifrado,numero=excluded.numero,
- nome_exibicao=excluded.nome_exibicao,status='CONECTADO',atualizado_em=now()",db);
+ nome_exibicao=excluded.nome_exibicao,status='CONECTADO',horas_antecedencia=excluded.horas_antecedencia,atualizado_em=now()",db);
+        cmd.Parameters.AddWithValue("lead",WhatsAppBookingClock.ReminderLeadHours);
         cmd.Parameters.AddWithValue("user",userId);cmd.Parameters.AddWithValue("waba",waba);
         cmd.Parameters.AddWithValue("phone",phone);cmd.Parameters.AddWithValue("token",Encrypt(token));
         cmd.Parameters.AddWithValue("numero",(object?)displayNumber ?? DBNull.Value);
@@ -87,14 +88,14 @@ ON CONFLICT(usuario_id) DO UPDATE SET
         await using var rd=await cmd.ExecuteReaderAsync();
         if (!await rd.ReadAsync()) return new {conectado=false,status="NAO_CONFIGURADO",faturamento="META_DIRETO",confirmacoes=false,lembretes=false,promocoes=false,consumoMes=estimado,mensagensEnviadas=enviadas,mensagensEntregues=entregues,mensagensFalhas=falhas,mensagensPendentes=pendentes,integracaoDisponivel,tokens,enviosDisponiveis=false};
         return new {conectado=rd.GetString(2)=="CONECTADO",numero=rd.IsDBNull(0)?null:rd.GetString(0),nomeExibicao=rd.IsDBNull(1)?null:rd.GetString(1),status=rd.GetString(2),faturamento="META_DIRETO",
-          confirmacoes=rd.GetString(2)=="CONECTADO" && limite>0,lembretes=rd.GetString(2)=="CONECTADO" && limite>0,promocoes=rd.GetString(2)=="CONECTADO" && limiteMarketing>0,horasAntecedencia=rd.GetInt32(6),limiteMensalReais=rd.GetDecimal(7),
+          confirmacoes=rd.GetString(2)=="CONECTADO" && limite>0,lembretes=rd.GetString(2)=="CONECTADO" && limite>0,promocoes=rd.GetString(2)=="CONECTADO" && limiteMarketing>0,horasAntecedencia=WhatsAppBookingClock.ReminderLeadHours,limiteMensalReais=rd.GetDecimal(7),
           consumoMes=estimado,mensagensEnviadas=enviadas,mensagensEntregues=entregues,mensagensFalhas=falhas,mensagensPendentes=pendentes,integracaoDisponivel,tokens,enviosDisponiveis=rd.GetString(2)=="CONECTADO" && limite>0 && rd.GetDecimal(7)>0 && WhatsAppDispatchPolicy.CommercialAvailable(_config,userId)};
     }
     public async Task UpdatePreferences(int id,bool confirmations,bool reminders,bool marketing,int hours,decimal limit)
     {
         await using var db=Connection();await db.OpenAsync();
         await using var cmd=new NpgsqlCommand(@"UPDATE whatsapp_conexoes SET confirmacoes=@c,lembretes=@l,promocoes=@p,horas_antecedencia=@h,limite_mensal_reais=@m,atualizado_em=now() WHERE usuario_id=@id",db);
-        cmd.Parameters.AddWithValue("id",id);cmd.Parameters.AddWithValue("c",confirmations);cmd.Parameters.AddWithValue("l",reminders);cmd.Parameters.AddWithValue("p",marketing);cmd.Parameters.AddWithValue("h",hours);cmd.Parameters.AddWithValue("m",limit);
+        cmd.Parameters.AddWithValue("id",id);cmd.Parameters.AddWithValue("c",confirmations);cmd.Parameters.AddWithValue("l",reminders);cmd.Parameters.AddWithValue("p",marketing);cmd.Parameters.AddWithValue("h",WhatsAppBookingClock.ReminderLeadHours);cmd.Parameters.AddWithValue("m",limit);
         if(await cmd.ExecuteNonQueryAsync()==0) throw new KeyNotFoundException("Conexao nao encontrada.");
     }
     public async Task Disconnect(int id)

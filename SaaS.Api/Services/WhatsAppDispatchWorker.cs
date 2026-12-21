@@ -52,10 +52,13 @@ public sealed class WhatsAppDispatchWorker : BackgroundService
  AND k.categoria=CASE WHEN f.evento='RECUPERACAO' THEN 'MARKETING' ELSE 'UTILIDADE' END AND k.autorizado
  WHERE f.id=@qid AND f.usuario_id=@owner AND f.estado=@estado
  AND ((f.evento='LEMBRETE' AND s.usuario_fk=f.usuario_id AND c.usuario_fk=f.cliente_usuario_id
- AND a.status_agendamento='AGENDADO' AND a.data_agendamento>@agora
- AND a.data_agendamento<=@agora+make_interval(hours=>w.horas_antecedencia)
+ AND a.status_agendamento IN ('AGENDADO','CONFIRMADO')
+ AND a.data_agendamento<=@agora+make_interval(hours=>@lead)
+ AND a.data_agendamento>@agora+make_interval(hours=>@lead)-make_interval(mins=>@grace)
+ AND f.criado_em<=((a.data_agendamento-make_interval(hours=>@lead)) AT TIME ZONE 'America/Sao_Paulo')
  AND f.identificador='LEMBRETE:'||a.id_agendamento||':'||to_char(a.data_agendamento,'YYYYMMDDHH24MISS'))
  OR (f.evento IN ('CONFIRMACAO','CANCELAMENTO','REAGENDAMENTO')
+ AND f.criado_em>now()-make_interval(mins=>@maxAge)
  AND s.usuario_fk=f.usuario_id AND c.usuario_fk=f.cliente_usuario_id
  AND ((f.evento='CANCELAMENTO' AND a.status_agendamento='CANCELADO')
  OR (f.evento IN ('CONFIRMACAO','REAGENDAMENTO') AND a.status_agendamento IN ('AGENDADO','CONFIRMADO') AND a.data_agendamento>@agora))
@@ -74,6 +77,9 @@ public sealed class WhatsAppDispatchWorker : BackgroundService
  AND b.status_agendamento='CONCLUIDO' AND b.data_agendamento>=@agora-make_interval(months=>w.meses_recuperacao))))",db);
         cmd.Parameters.AddWithValue("qid",id);cmd.Parameters.AddWithValue("owner",owner);cmd.Parameters.AddWithValue("estado",state);
         cmd.Parameters.AddWithValue("agora",WhatsAppBookingClock.Now());
+        cmd.Parameters.AddWithValue("lead",WhatsAppBookingClock.ReminderLeadHours);
+        cmd.Parameters.AddWithValue("grace",WhatsAppBookingClock.ReminderGraceMinutes);
+        cmd.Parameters.AddWithValue("maxAge",WhatsAppBookingClock.BookingEventMaxAgeMinutes);
         await using var rd=await cmd.ExecuteReaderAsync(ct);
         if(!await rd.ReadAsync(ct))return null;
         var recipient=WhatsAppTemplateDispatch.NormalizePhone(rd.IsDBNull(5)?null:rd.GetString(5));
@@ -121,19 +127,44 @@ public sealed class WhatsAppDispatchWorker : BackgroundService
             await using(var stale=new NpgsqlCommand(@"UPDATE whatsapp_fila SET estado='INCERTO',motivo='RESERVA_INTERROMPIDA',atualizado_em=now()
  WHERE usuario_id=@owner AND estado='RESERVADO' AND atualizado_em<now()-interval '10 minutes'",db))
             {stale.Parameters.AddWithValue("owner",owner);await stale.ExecuteNonQueryAsync(ct);}
+            // Expire old booking notifications; do not dump accumulated messages after reconnect.
+            await using(var expire=new NpgsqlCommand(@"UPDATE whatsapp_fila SET estado='CANCELADO',motivo='EVENTO_EXPIRADO',atualizado_em=now()
+ WHERE usuario_id=@owner AND estado='PREPARADO' AND wamid IS NULL
+ AND evento IN ('CONFIRMACAO','CANCELAMENTO','REAGENDAMENTO')
+ AND criado_em<=now()-make_interval(mins=>@maxAge)",db))
+            {
+                expire.Parameters.AddWithValue("owner",owner);
+                expire.Parameters.AddWithValue("maxAge",WhatsAppBookingClock.BookingEventMaxAgeMinutes);
+                await expire.ExecuteNonQueryAsync(ct);
+            }
+            // Correct unsent legacy reminders queued too early. Never replay an already-sent item.
+            await using(var schedule=new NpgsqlCommand(@"UPDATE whatsapp_fila f SET
+ agendado_para=(a.data_agendamento-make_interval(hours=>@lead)) AT TIME ZONE 'America/Sao_Paulo',
+ atualizado_em=now()
+ FROM agendamentos a
+ WHERE f.usuario_id=@owner AND f.estado='PREPARADO' AND f.evento='LEMBRETE' AND f.wamid IS NULL
+ AND a.id_agendamento=f.agendamento_id AND a.status_agendamento IN ('AGENDADO','CONFIRMADO')
+ AND f.identificador='LEMBRETE:'||a.id_agendamento||':'||to_char(a.data_agendamento,'YYYYMMDDHH24MISS')
+ AND f.agendado_para<((a.data_agendamento-make_interval(hours=>@lead)) AT TIME ZONE 'America/Sao_Paulo')",db))
+            {
+                schedule.Parameters.AddWithValue("owner",owner);
+                schedule.Parameters.AddWithValue("lead",WhatsAppBookingClock.ReminderLeadHours);
+                await schedule.ExecuteNonQueryAsync(ct);
+            }
             var ids=new List<long>();
             await using(var list=new NpgsqlCommand(@"SELECT id FROM whatsapp_fila WHERE usuario_id=@owner AND estado='PREPARADO'
  AND evento IN ('LEMBRETE','RECUPERACAO','CONFIRMACAO','CANCELAMENTO','REAGENDAMENTO') AND agendado_para<=now()
  AND (evento<>'LEMBRETE' OR NOT EXISTS(
      SELECT 1 FROM agendamentos a JOIN whatsapp_conexoes w ON w.usuario_id=whatsapp_fila.usuario_id
      WHERE a.id_agendamento=whatsapp_fila.agendamento_id
-       AND a.status_agendamento='AGENDADO'
+       AND a.status_agendamento IN ('AGENDADO','CONFIRMADO')
        AND whatsapp_fila.identificador='LEMBRETE:'||a.id_agendamento||':'||to_char(a.data_agendamento,'YYYYMMDDHH24MISS')
-       AND a.data_agendamento>@agora+make_interval(hours=>w.horas_antecedencia)))
+       AND a.data_agendamento>@agora+make_interval(hours=>@lead)))
  ORDER BY agendado_para,id LIMIT 20",db))
             {
                 list.Parameters.AddWithValue("owner",owner);
                 list.Parameters.AddWithValue("agora",WhatsAppBookingClock.Now());
+                list.Parameters.AddWithValue("lead",WhatsAppBookingClock.ReminderLeadHours);
                 await using var rd=await list.ExecuteReaderAsync(ct);
                 while(await rd.ReadAsync(ct))ids.Add(rd.GetInt64(0));
             }
@@ -153,6 +184,8 @@ public sealed class WhatsAppDispatchWorker : BackgroundService
     {
         var c=await Load(db,owner,id,"PREPARADO",ct);
         if(c==null){await CancelPrepared(db,owner,id,ct);return;}
+        if(c.Key=="lembrete" && (c.Date==null || !WhatsAppBookingClock.ReminderIsDue(c.Date.Value,WhatsAppBookingClock.Now())))
+        {await CancelPrepared(db,owner,id,ct);return;}
         if(!RecipientAllowed(owner,c)){await Defer(db,owner,id,"DESTINATARIO_FORA_DO_MODO_AUTORIZADO",ct);return;}
         var model=WhatsAppTemplateCatalog.Find(c.Key);
         if(model==null)return;
@@ -211,7 +244,7 @@ public sealed class WhatsAppDispatchWorker : BackgroundService
     }
     private static async Task Defer(NpgsqlConnection db,int owner,long id,string reason,CancellationToken ct)
     {
-        await using var cmd=new NpgsqlCommand(@"UPDATE whatsapp_fila SET motivo=@reason,agendado_para=now()+interval '15 minutes',atualizado_em=now()
+        await using var cmd=new NpgsqlCommand(@"UPDATE whatsapp_fila SET motivo=@reason,agendado_para=now()+CASE WHEN evento='RECUPERACAO' THEN interval '15 minutes' ELSE interval '1 minute' END,atualizado_em=now()
  WHERE id=@id AND usuario_id=@owner AND estado='PREPARADO'",db);
         cmd.Parameters.AddWithValue("reason",reason);cmd.Parameters.AddWithValue("id",id);cmd.Parameters.AddWithValue("owner",owner);
         await cmd.ExecuteNonQueryAsync(ct);

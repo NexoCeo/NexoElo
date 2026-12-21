@@ -190,9 +190,9 @@ public sealed class WhatsappBusinessController : ControllerBase
     {
         var acesso=await AcessoWhatsApp();if(acesso is null)return Denied();
         var id=acesso.Value.Id;
-        if(pref.HorasAntecedencia is <1 or >168 || pref.LimiteMensalReais is <0 or >100000)
+        if(pref.LimiteMensalReais is <0 or >100000)
             return BadRequest(new {erro="Configuracoes fora dos limites permitidos."});
-        try {await _store.UpdatePreferences(id,true,true,acesso.Value.LimiteMarketing>0,pref.HorasAntecedencia,pref.LimiteMensalReais);}
+        try {await _store.UpdatePreferences(id,true,true,acesso.Value.LimiteMarketing>0,WhatsAppBookingClock.ReminderLeadHours,pref.LimiteMensalReais);}
         catch(KeyNotFoundException){return NotFound(new {erro="Conexao nao encontrada."});}
         return NoContent();
     }

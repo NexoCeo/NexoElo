@@ -53,7 +53,7 @@ public sealed class WhatsAppAutomationWorker : BackgroundService
  JOIN whatsapp_conexoes w ON w.usuario_id=f.usuario_id AND w.status='CONECTADO'
  JOIN whatsapp_consentimentos k ON k.usuario_id=f.usuario_id AND k.cliente_usuario_id=f.cliente_usuario_id AND k.categoria='UTILIDADE' AND k.autorizado
  WHERE a.id_agendamento=f.agendamento_id AND s.usuario_fk=f.usuario_id AND c.usuario_fk=f.cliente_usuario_id
- AND a.status_agendamento='AGENDADO' AND a.data_agendamento>@agora
+ AND a.status_agendamento IN ('AGENDADO','CONFIRMADO') AND a.data_agendamento>@agora
  AND f.identificador='LEMBRETE:'||a.id_agendamento||':'||to_char(a.data_agendamento,'YYYYMMDDHH24MISS')
  AND regexp_replace(coalesce(u.telefone_usuario,''),'[^0-9]','','g') ~ '^(55)?[1-9][0-9]9[0-9]{8}$')",db))
             {

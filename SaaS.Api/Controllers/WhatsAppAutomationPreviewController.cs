@@ -62,7 +62,7 @@ WITH base AS (
         long? inativos=null, inativosMetricas=null;
         await using(var cmd=new NpgsqlCommand(baseSql+@"
  SELECT cliente,servico,estabelecimento,data,count(*) OVER()::bigint
- FROM validos WHERE status='AGENDADO' AND data>@agora AND data<=@fim AND celular IS NOT NULL
+ FROM validos WHERE status IN ('AGENDADO','CONFIRMADO') AND data>@agora AND data<=@fim AND celular IS NOT NULL
  ORDER BY data,id_agendamento LIMIT 5",db))
         {
             cmd.Parameters.AddWithValue("id",id);cmd.Parameters.AddWithValue("agora",agora);cmd.Parameters.AddWithValue("fim",agora.AddHours(24));
