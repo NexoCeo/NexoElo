@@ -9,7 +9,7 @@ public sealed class WhatsAppReminderPreparation
     {
         await using var db=new NpgsqlConnection(_config.GetConnectionString("DefaultConnection"));
         await db.OpenAsync(ct);
-        var agora=DateTime.SpecifyKind(DateTime.UtcNow,DateTimeKind.Unspecified);
+        var agora=WhatsAppBookingClock.Now();
         await using var cmd=new NpgsqlCommand(@"
  INSERT INTO whatsapp_fila(usuario_id,cliente_usuario_id,agendamento_id,evento,identificador,tokens)
  SELECT @id,c.usuario_fk,a.id_agendamento,'LEMBRETE',

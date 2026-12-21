@@ -42,7 +42,7 @@ public sealed class WhatsAppAutomationWorker : BackgroundService
             await using(var cmd=new NpgsqlCommand("SELECT usuario_id FROM whatsapp_conexoes WHERE status='CONECTADO' ORDER BY usuario_id",db))
             await using(var rd=await cmd.ExecuteReaderAsync(ct))
                 while(await rd.ReadAsync(ct))ids.Add(rd.GetInt32(0));
-            var now=DateTime.SpecifyKind(DateTime.UtcNow,DateTimeKind.Unspecified);
+            var now=WhatsAppBookingClock.Now();
             // Cancel expired, modified or no longer authorized prepared reminders.
             await using(var cmd=new NpgsqlCommand(@"
  UPDATE whatsapp_fila f SET estado='CANCELADO',atualizado_em=now()

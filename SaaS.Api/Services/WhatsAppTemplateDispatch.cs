@@ -21,7 +21,24 @@ public sealed class WhatsAppTemplateDispatch
         if(Regex.IsMatch(digits,@"^[1-9][0-9]9[0-9]{8}$"))digits="55"+digits;
         return Regex.IsMatch(digits,@"^55[1-9][0-9]9[0-9]{8}$")?digits:null;
     }
-    public static string[] Parameters(string key,string customer,string establishment,string? service,DateTime? utc)
+    // Normalize imported uppercase/lowercase display names, preserving deliberately mixed-case brands.
+    public static string FormatDisplayName(string value)
+    {
+        var culture=CultureInfo.GetCultureInfo("pt-BR");
+        var first=true;
+        return Regex.Replace(value,@"[\p{L}\p{M}]+",match=>
+        {
+            var word=match.Value;
+            var lower=word.ToLower(culture);
+            var isFirst=first;
+            first=false;
+            if(!isFirst && lower is ("da" or "das" or "de" or "do" or "dos" or "e"))return lower;
+            if(word==lower||word==word.ToUpper(culture))return culture.TextInfo.ToTitleCase(lower);
+            return word;
+        });
+    }
+
+    public static string[] Parameters(string key,string customer,string establishment,string? service,DateTime? bookingDate)
     {
         string Clean(string? value)
         {
@@ -29,10 +46,13 @@ public sealed class WhatsAppTemplateDispatch
             if(s.Length==0||s.Length>200)throw new ArgumentException("Invalid template parameter");
             return s;
         }
-        if(key=="recuperacao")return new[]{Clean(customer),Clean(establishment)};
-        if(utc==null)throw new ArgumentException("Missing booking date");
-        var local=TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc.Value,DateTimeKind.Utc),TimeZoneInfo.FindSystemTimeZoneById("America/Sao_Paulo"));
-        return new[]{Clean(customer),Clean(service),Clean(establishment),local.ToString("dd/MM/yyyy",CultureInfo.InvariantCulture),local.ToString("HH:mm",CultureInfo.InvariantCulture)};
+        var customerName=FormatDisplayName(Clean(customer));
+        var businessName=FormatDisplayName(Clean(establishment));
+        if(key=="recuperacao")return new[]{customerName,businessName};
+        if(bookingDate==null)throw new ArgumentException("Missing booking date");
+        // data_agendamento is a timestamp without time zone, stored in Sao Paulo local time.
+        var local=bookingDate.Value;
+        return new[]{customerName,Clean(service),businessName,local.ToString("dd/MM/yyyy",CultureInfo.InvariantCulture),local.ToString("HH:mm",CultureInfo.InvariantCulture)};
     }
     private string Version=>_config["WhatsApp:GraphVersion"]??"v25.0";
     private HttpRequestMessage Request(HttpMethod method,string path,string token)

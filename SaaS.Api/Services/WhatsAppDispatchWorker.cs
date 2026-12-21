@@ -73,7 +73,7 @@ public sealed class WhatsAppDispatchWorker : BackgroundService
  JOIN clientes bc ON bc.id_cliente=b.cliente_fk WHERE bs.usuario_fk=f.usuario_id AND bc.usuario_fk=f.cliente_usuario_id
  AND b.status_agendamento='CONCLUIDO' AND b.data_agendamento>=@agora-make_interval(months=>w.meses_recuperacao))))",db);
         cmd.Parameters.AddWithValue("qid",id);cmd.Parameters.AddWithValue("owner",owner);cmd.Parameters.AddWithValue("estado",state);
-        cmd.Parameters.AddWithValue("agora",DateTime.SpecifyKind(DateTime.UtcNow,DateTimeKind.Unspecified));
+        cmd.Parameters.AddWithValue("agora",WhatsAppBookingClock.Now());
         await using var rd=await cmd.ExecuteReaderAsync(ct);
         if(!await rd.ReadAsync(ct))return null;
         var recipient=WhatsAppTemplateDispatch.NormalizePhone(rd.IsDBNull(5)?null:rd.GetString(5));
@@ -123,9 +123,17 @@ public sealed class WhatsAppDispatchWorker : BackgroundService
             {stale.Parameters.AddWithValue("owner",owner);await stale.ExecuteNonQueryAsync(ct);}
             var ids=new List<long>();
             await using(var list=new NpgsqlCommand(@"SELECT id FROM whatsapp_fila WHERE usuario_id=@owner AND estado='PREPARADO'
- AND evento IN ('LEMBRETE','RECUPERACAO','CONFIRMACAO','CANCELAMENTO','REAGENDAMENTO') AND agendado_para<=now() ORDER BY agendado_para,id LIMIT 20",db))
+ AND evento IN ('LEMBRETE','RECUPERACAO','CONFIRMACAO','CANCELAMENTO','REAGENDAMENTO') AND agendado_para<=now()
+ AND (evento<>'LEMBRETE' OR NOT EXISTS(
+     SELECT 1 FROM agendamentos a JOIN whatsapp_conexoes w ON w.usuario_id=whatsapp_fila.usuario_id
+     WHERE a.id_agendamento=whatsapp_fila.agendamento_id
+       AND a.status_agendamento='AGENDADO'
+       AND whatsapp_fila.identificador='LEMBRETE:'||a.id_agendamento||':'||to_char(a.data_agendamento,'YYYYMMDDHH24MISS')
+       AND a.data_agendamento>@agora+make_interval(hours=>w.horas_antecedencia)))
+ ORDER BY agendado_para,id LIMIT 20",db))
             {
                 list.Parameters.AddWithValue("owner",owner);
+                list.Parameters.AddWithValue("agora",WhatsAppBookingClock.Now());
                 await using var rd=await list.ExecuteReaderAsync(ct);
                 while(await rd.ReadAsync(ct))ids.Add(rd.GetInt64(0));
             }

@@ -9,7 +9,7 @@ public sealed class WhatsAppRecoveryPreparation
     {
         await using var db=new NpgsqlConnection(_config.GetConnectionString("DefaultConnection"));
         await db.OpenAsync(ct);
-        var agora=DateTime.SpecifyKind(DateTime.UtcNow,DateTimeKind.Unspecified);
+        var agora=WhatsAppBookingClock.Now();
         await using var cmd=new NpgsqlCommand(@"
  WITH segmentos(cliente_fk,nome,atuais,anteriores,ultimo,segmento,dias_retorno,retornos) AS (
  "+CustomerRecurrenceQuery.Sql+@"
